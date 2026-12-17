@@ -41,6 +41,7 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 
 from pydantic import ValidationError
+from terminal_colors import green, red, yellow
 
 from tomobear.external_stack import check_external_tilt_stack
 from tomobear.models import ProjectConfig
@@ -199,17 +200,17 @@ def main(argv: list[str] | None = None) -> int:
     print()
     for preview in previews:
         for line in summary(preview):
-            print(line)
+            print(yellow(line) if line.lstrip().startswith("note:") else line)
     for failure in failures:
-        print(f"not drawn: {failure}")
+        print(red(f"not drawn: {failure}"))
     if not previews:
         return 1
     out = args.out or default_out(label, [preview.series for preview in previews])
     outcome = write_tilt_preview(out, previews, label=label,
                                  written=date.today().isoformat(), software=_software())
     for problem_line in outcome.problems:
-        print(f"page not drawn: {problem_line}")
-    print(f"pdf: {outcome.path} ({outcome.pages} pages)")
+        print(red(f"page not drawn: {problem_line}"))
+    print(green(f"pdf: {outcome.path} ({outcome.pages} pages)"))
     return 1 if failures or outcome.problems else 0
 
 

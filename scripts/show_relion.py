@@ -83,6 +83,7 @@ from typing import Any
 
 import mrcfile  # type: ignore[import-untyped]
 import numpy as np
+from terminal_colors import GREEN, RED, YELLOW, paint, wanted
 
 from tomobear.particles import read_star_blocks
 from tomobear.rotations import relion_euler_to_matrix
@@ -585,7 +586,10 @@ def _job(job: dict[str, Any], status: dict[str, Any]) -> str:
     return str(Path(job["job"]).relative_to(status["export"]))
 
 
-def render(status: dict[str, Any]) -> list[str]:
+def render(status: dict[str, Any], color: bool = False) -> list[str]:
+    """The export for a terminal. With `color`: a converged Refine3D green, one not
+    marked converged yellow, the checks (!) yellow, the before-and-after verdict and the
+    export check green or red."""
     halves = " + ".join(str(count) for count in status["halves"].values())
     lines = [f"{status['export']}: {status['particles']} particles"
              + (f" (halves {halves})" if halves else "") + f", {status['tomograms']} tomograms"]
@@ -601,6 +605,7 @@ def render(status: dict[str, Any]) -> list[str]:
         state = "finished" if job["finished"] else "running or stopped"
         if job["finished"]:
             state += ", converged" if job["converged"] else ", not marked converged"
+            state = paint(state, GREEN if job["converged"] else YELLOW, color)
         lines.append("")
         lines.append(f"{_job(job, status)}: {state}, {job['iterations']} iterations, "
                      f"symmetry {job['symmetry']}")
@@ -638,18 +643,20 @@ def render(status: dict[str, Any]) -> list[str]:
                     f"{axis} {fit['percent']:+.2f} % (r {fit['r']:.2f})" if fit else f"{axis} -"
                     for axis, fit in zip("xyz", fits, strict=True)))
         if job.get("before_after"):
-            lines += render_before_after(job["before_after"], job, status)
+            lines += render_before_after(job["before_after"], job, status, color)
         for check in job["checks"] + job.get("before_after", {}).get("checks", []):
-            lines.append(f"  ! {check}")
+            lines.append(paint(f"  ! {check}", YELLOW, color))
     return lines
 
 
 VERDICT = {"better": "better", "same": "no clear change", "coarser": "no gain",
            "worse": "worse", "unknown": "not to be told"}
+# On a terminal: better green, worse red, the rest plain.
+VERDICT_COLOUR = {"better": GREEN, "worse": RED}
 
 
 def render_before_after(found: dict[str, Any], job: dict[str, Any],
-                        status: dict[str, Any]) -> list[str]:
+                        status: dict[str, Any], color: bool = False) -> list[str]:
     """Whether RELION improved on the export: the before-and-after job's measures."""
 
     where = found["folder"]
@@ -678,33 +685,37 @@ def render_before_after(found: dict[str, Any], job: dict[str, Any],
         said = crossing_text({"0.143": own}, "0.143", nyquist)
         lines.append(f"    {'Refine3D own halves, unmasked':<36}{'':<22}{said}"
                      + (f" (RELION reported {reported:.1f} A)" if reported else ""))
-    lines.append(f"  = {found['judgement']['text']}")
+    lines.append(paint(f"  = {found['judgement']['text']}",
+                       VERDICT_COLOUR.get(found["judgement"]["verdict"]), color))
     check = found.get("export_check")
     if check is not None:
         if check["passed"]:
             largest = check["largest_offset_voxel"]
-            lines.append(
+            lines.append(paint(
                 f"  export check on series {check['series']}: passed, RELION sees the test "
                 f"particles where the pipeline puts them ({check['comparisons']} comparisons"
-                + (f", offsets up to {largest:.2f} voxel" if largest is not None else "") + ")")
+                + (f", offsets up to {largest:.2f} voxel" if largest is not None else "") + ")",
+                GREEN, color))
         else:
             failed = "; ".join(f"{tag}: {', '.join(reasons)}"
                                for tag, reasons in check["failed"].items())
-            lines.append(
+            lines.append(paint(
                 f"  export check on series {check['series']}: FAILED, RELION does not see "
                 f"the test particles where the pipeline puts them ({failed}): a fault of the "
-                "export, which RELION's moves may be making up for")
+                "export, which RELION's moves may be making up for", RED, color))
     return lines
 
 
-def overview_line(status: dict[str, Any]) -> str:
+def overview_line(status: dict[str, Any], color: bool = False) -> str:
     name = Path(status["export"]).name
     if not status["refine"]:
         return f"{name}: {status['particles']} particles, no Refine3D yet"
     job = status["refine"][-1]
     if job.get("final_resolution_angstrom") is not None:
         found = job.get("before_after") or {}
-        after = (f"; before and after: {VERDICT[found['judgement']['verdict']]}"
+        verdict = found.get("judgement", {}).get("verdict")
+        after = (f"; before and after: "
+                 f"{paint(VERDICT[verdict], VERDICT_COLOUR.get(verdict), color)}"
                  if found.get("state") == "measured"
                  else "; before and after: not measured" if found.get("state") == "not made"
                  else f"; before and after: {found['state']}" if found.get("state") else "")
@@ -723,7 +734,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     target = args.target
     if (target / PARTICLES).is_file():
         status = read_export(target)
-        print(json.dumps(status, indent=1) if args.json else "\n".join(render(status)))
+        print(json.dumps(status, indent=1) if args.json
+              else "\n".join(render(status, wanted())))
         return 0
     exports = sorted(one.parent for one in (target / "relion").glob(f"*/{PARTICLES}"))
     if not exports:
@@ -732,7 +744,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.json:
         print(json.dumps(statuses, indent=1))
     else:
-        print("\n".join(overview_line(one) for one in statuses))
+        print("\n".join(overview_line(one, wanted()) for one in statuses))
     return 0
 
 

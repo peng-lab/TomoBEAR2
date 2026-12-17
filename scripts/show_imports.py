@@ -58,6 +58,7 @@ from typing import Any
 
 import mrcfile
 import numpy as np
+from terminal_colors import GREEN, RED, YELLOW, paint, wanted
 
 from tomobear.particles import pytom_template_shape, read_star_blocks
 from tomobear.particles_import import (
@@ -93,6 +94,10 @@ from tomobear.tomogram_import import (
 from tomobear.wedge_check import measure_particles_wedge
 
 ROOT = Path(__file__).resolve().parents[1]
+# The wedge's verdicts on a terminal (wedge_check): agrees green, mirrored red, the rest,
+# which leave the question open, yellow.
+WEDGE_COLOUR = {"agrees": GREEN, "mirrored": RED, "inconclusive": YELLOW,
+                "side not testable": YELLOW, "no wedge": YELLOW}
 VOLUME_SUFFIXES = (".mrc", ".rec")
 DEFAULT_MAX_VOLUMES = 20
 # The labels the programs on the list write, measured on IMOD 5.1.12 and RELION 5.0.
@@ -764,34 +769,44 @@ def fragment(reading: Reading) -> str:
     return "\n".join(lines)
 
 
-def render(reading: Reading) -> str:
+def render(reading: Reading, color: bool = False) -> str:
+    """The reading for a terminal. With `color`: what the import refuses red, what is
+    left to ask yellow, the wedge's verdict by WEDGE_COLOUR, and the fragment's heading
+    green."""
     out = [f"{reading.kind}: {reading.path}"]
     for item in reading.items:
-        out += item_lines(reading.kind, item)
+        out += item_lines(reading.kind, item, color)
     if reading.answers:
         out += ["", "The answers"]
         for answer in reading.answers:
             if answer.asked and answer.value is not None:
-                out.append(f"  {answer.key:<26} ASK, proposed {json.dumps(answer.value)}: "
-                           f"{answer.question}")
+                out.append(paint(f"  {answer.key:<26} ASK, proposed {json.dumps(answer.value)}: "
+                                 f"{answer.question}", YELLOW, color))
             elif answer.asked:
-                out.append(f"  {answer.key:<26} ASK: {answer.question}")
+                out.append(paint(f"  {answer.key:<26} ASK: {answer.question}", YELLOW, color))
             else:
                 out.append(f"  {answer.key:<26} {json.dumps(answer.value)}   ({answer.source})")
     if reading.notes:
-        out += ["", "Notes:", *[f"  - {note}" for note in reading.notes]]
+        out += ["", paint("Notes:", YELLOW, color), *[f"  - {note}" for note in reading.notes]]
     if reading.refusals:
-        out += ["", "Refused by the import:", *[f"  - {line}" for line in reading.refusals]]
+        out += ["", paint("Refused by the import:", RED, color),
+                *[paint(f"  - {line}", RED, color) for line in reading.refusals]]
     else:
-        out += ["", f"Lane input: {reading.kind}. Config fragment:", ""]
+        out += ["", paint(f"Lane input: {reading.kind}. Config fragment:", GREEN, color), ""]
         out += [f"  {line}" if line else "" for line in fragment(reading).splitlines()]
     return "\n".join(out)
 
 
-def item_lines(kind: str, item: dict[str, Any]) -> list[str]:
+def item_lines(kind: str, item: dict[str, Any], color: bool = False) -> list[str]:
+    def ask(value: Any) -> str:
+        return str(value) if value else paint("ASK", YELLOW, color)
+
+    def wedge(verdict: str) -> str:
+        return paint(verdict, WEDGE_COLOUR.get(verdict), color)
+
     if kind == "tomograms":
         if "refusal" in item:
-            return [f"  {item['file']}: REFUSED {item['refusal']}"]
+            return [paint(f"  {item['file']}: REFUSED {item['refusal']}", RED, color)]
         x, y, z = item["shape_xyz"]
         lines = [f"  {item['file']}  series {item['series']}: {x} x {y} x {z} (x, y, z), "
                  f"{item['dtype']}, {_num(round(item['voxel'], 4))} A, thinnest {item['thin']}",
@@ -803,15 +818,16 @@ def item_lines(kind: str, item: dict[str, Any]) -> list[str]:
         else:
             lines.append(f"    angles       none found: {item['angles_found']}")
         if "wedge" in item:
-            lines.append(f"    wedge        {item['wedge']['verdict']}: {item['wedge']['reason']}")
-        lines.append(f"    orientation  {item['orientation'] or 'ASK'}   "
+            lines.append(f"    wedge        {wedge(item['wedge']['verdict'])}: "
+                         f"{item['wedge']['reason']}")
+        lines.append(f"    orientation  {ask(item['orientation'])}   "
                      f"({item['orientation_from']})")
         steps = item["processing_seen"]["steps"]
-        lines.append(f"    processing   {', '.join(steps) if steps else 'ASK'}   "
+        lines.append(f"    processing   {ask(', '.join(steps) if steps else None)}   "
                      f"({item['processing_seen']['why']})")
         return lines
     if kind == "picks":
-        lines = [f"  format       {item['format'] or 'ASK'}   ({item['why']})"]
+        lines = [f"  format       {ask(item['format'])}   ({item['why']})"]
         if "count" in item:
             extent = ", ".join(f"{axis} {_range(span)}"
                                for axis, span in zip("xyz", item["extent_xyz"], strict=True))
@@ -828,10 +844,10 @@ def item_lines(kind: str, item: dict[str, Any]) -> list[str]:
         lines.append(f"  table        {item['rows']} rows, pixel {item.get('pixel')} A "
                      "(column 36)")
     for number, entry in item.get("tomograms", {}).items():
-        wedge = entry.get("wedge", {})
+        found = entry.get("wedge", {})
         lines.append(f"  tomogram {number:<4} {entry['particles']} particles, Dynamo ytilt "
                      f"{entry['dynamo_ytilt']}, wedge {entry.get('tilt_range')} in the "
-                     f"pipeline's sign: {wedge.get('verdict', 'not measured')}")
+                     f"pipeline's sign: {wedge(found.get('verdict', 'not measured'))}")
     return lines
 
 
@@ -876,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
         record["fragment"] = None if reading.refusals else fragment(reading)
         print(json.dumps(record, indent=2, default=str))
     else:
-        print(render(reading))
+        print(render(reading, wanted()))
     return 1 if reading.refusals or not reading.answers else 0
 
 

@@ -55,7 +55,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_series  # noqa: E402
-from terminal_colors import GREEN, RED, YELLOW, paint, wanted  # noqa: E402
+from terminal_colors import GREEN, RED, YELLOW, padded, paint, slurm_colour, wanted  # noqa: E402
 
 # The step each QC type belongs to, so that its verdict lands in that step's
 # column. A type not listed here (denoising, pick selections, averages) is reported
@@ -102,13 +102,10 @@ SHORT = {
 # How bad a state is, for the worst of several QC records of one step.
 _SEVERITY = {"none": 0, "ok": 1, "unknown": 2, "warning": 3, "fail": 4, "crashed": 5}
 _CELL = {"none": "·", "ok": "ok", "unknown": "?", "warning": "W", "fail": "F"}
-# Their colours on a terminal (terminal_colors.py); a QC record's status, a job's outcome
-# and its Slurm state take the same.
+# Their colours on a terminal (terminal_colors.py); a QC record's status and a job's
+# outcome take the same.
 _COLOUR = {"ok": GREEN, "pass": GREEN, "unknown": YELLOW, "warning": YELLOW, "fail": RED,
-           "crashed": RED, "finished": GREEN, "failed": RED, "COMPLETED": GREEN}
-# Slurm states of a job that did not end well; CANCELLED comes as "CANCELLED by <uid>".
-_SLURM_BAD = ("FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "CANCELLED", "BOOT_FAIL",
-              "DEADLINE", "PREEMPTED")
+           "crashed": RED, "finished": GREEN, "failed": RED}
 
 # What lane.sbatch and run_series.py write into a job's log.
 _JOB = re.compile(r"^job\s+(?P<name>\S+) \((?P<id>\d+)\)")
@@ -494,12 +491,6 @@ def _cell(entry: dict[str, Any]) -> str:
     return _CELL[entry["state"]]
 
 
-def _slurm_colour(state: str) -> str | None:
-    if state.startswith(_SLURM_BAD):
-        return RED
-    return _COLOUR.get(state)
-
-
 def render(summary: dict[str, Any], color: bool = False) -> list[str]:
     """The summary for a terminal: the table, then what needs reading. With `color`, a
     failure or a crash is red, a warning or an unknown QC yellow, ok green."""
@@ -521,7 +512,7 @@ def render(summary: dict[str, Any], color: bool = False) -> list[str]:
               for row in summary["series"]]
     widths = [max(len(text) for text, _ in column) for column in zip(*table, strict=True)]
     for row in table:
-        lines.append("  ".join(paint_as(text, state) + " " * (width - len(text))
+        lines.append("  ".join(padded(text, width, _COLOUR.get(state or ""), color)
                                for (text, state), width in zip(row, widths, strict=True))
                      .rstrip())
     lines.append(f"· no record  {paint_as('ok', 'ok')}  {paint_as('W', 'warning')} warning  "
@@ -566,7 +557,7 @@ def render(summary: dict[str, Any], color: bool = False) -> list[str]:
                     f"{paint_as(job['outcome'], job['outcome'])}")
             if "slurm" in job:
                 slurm = job["slurm"]
-                state = paint(slurm["state"], _slurm_colour(slurm["state"]), color)
+                state = paint(slurm["state"], slurm_colour(slurm["state"]), color)
                 text += f" (Slurm: {state}, exit {slurm['exit_code']}, {slurm['elapsed']})"
             lines.append(f"{text}  {job['log']}")
             if "preflight" in job:

@@ -20,6 +20,8 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from terminal_colors import RED, padded, wanted
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -70,9 +72,11 @@ def main() -> int:
         total_minutes = sum(entry["seconds"] for entry in entries) / 60.0
         total_gb = sum(entry["disk_delta_bytes"] for entry in entries) / 1e9
         failed = sum(1 for entry in entries if entry["exit_code"] != 0)
+        # Red on a terminal when a step of the series failed.
+        failed_text = padded(str(failed), 7, RED if failed else None, wanted(), right=True)
         print(
             f"{series:12} {len(entries):>6} {total_minutes:>10.1f} "
-            f"{total_gb:>+9.2f} {failed:>7}"
+            f"{total_gb:>+9.2f} {failed_text}"
         )
 
     complete = [

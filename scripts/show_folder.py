@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
+from terminal_colors import GREEN, RED, YELLOW, paint, wanted
 
 from tomobear.external_stack import check_external_tilt_stack
 from tomobear.ingest import parse_mdoc_text
@@ -61,6 +62,8 @@ from tomobear.project import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+# A series' verdict on a terminal; "not opened" is plain.
+VERDICT_COLOUR = {"accepted": GREEN, "refused": RED}
 
 # Files that can hold tilt data: the movies movies.py reads (MRC, TIFF, EER)
 # and assembled stacks, which import-tilt-stack reads as MRC.
@@ -937,17 +940,20 @@ def facts_text(facts: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
-def row_text(row: dict[str, Any]) -> str:
+def row_text(row: dict[str, Any], color: bool = False) -> str:
     angles = (f"{_num(round(row['angle_min'], 1))} .. {_num(round(row['angle_max'], 1))}"
               if row["angle_min"] is not None else "-")
     steps = "/".join(row["steps"]) or "-"
     frames = "/".join(map(str, row["frames"])) or ("stack" if row["read_as"] == "stack" else "-")
     pixel = _num(round(row["pixel"], 4)) if row["pixel"] is not None else "-"
     return (f"  {row['series']:<14} {row['read_as']:<7} {row['tilts']:>5}  {angles:<16} "
-            f"{steps:<8} {frames:<7} {pixel:<7} {row['verdict']}")
+            f"{steps:<8} {frames:<7} {pixel:<7} "
+            f"{paint(row['verdict'], VERDICT_COLOUR.get(row['verdict']), color)}")
 
 
-def render(report: dict[str, Any]) -> str:
+def render(report: dict[str, Any], color: bool = False) -> str:
+    """The folder for a terminal. With `color`: refusals red, warnings and what is
+    missing yellow, accepted series and the fragment's heading green."""
     out: list[str] = []
     root, *below = report["tree"]
     out.append(f"Folder {report['folder']}: {counts_text(root['suffixes'])}"
@@ -992,7 +998,8 @@ def render(report: dict[str, Any]) -> str:
         images = f"{look['images']} image{'s' if look['images'] != 1 else ''}"
         dtype = f" {look['dtype']}" if "dtype" in look else ""
         pixel = f"{_num(look['pixel'])} A/px" if look.get("pixel") else "no pixel size"
-        truncated = "" if look.get("complete", True) else ", SHORTER than its header says"
+        truncated = ("" if look.get("complete", True)
+                     else paint(", SHORTER than its header says", RED, color))
         out.append(f"  {look['file']}: {look['format']}, {images} of {look['x']} x "
                    f"{look['y']}{dtype}, {pixel}, {size_text(look['size_bytes'])}{truncated}")
 
@@ -1008,9 +1015,10 @@ def render(report: dict[str, Any]) -> str:
         out.append(f"Angles from the mdocs in {report['mdocs']} ({report['mdocs_found']}): "
                    f"{counts_text(names_seen.get('suffixes', {}))}")
         if report.get("init_mdocs"):
-            out.append(f"  init refuses the folder of mdocs: {report['init_mdocs']}")
+            out.append(paint(f"  init refuses the folder of mdocs: {report['init_mdocs']}",
+                             RED, color))
     if report["refusal"]:
-        out.append(f"REFUSED: {report['refusal']}")
+        out.append(paint(f"REFUSED: {report['refusal']}", RED, color))
         for suffix, missed in report.get("unmatched", {}).items():
             count = report["unmatched_counts"][suffix]
             out.append(f"  not matched, {count} {suffix}: {', '.join(missed[:5])}"
@@ -1018,27 +1026,28 @@ def render(report: dict[str, Any]) -> str:
     if report["series"]:
         out.append(f"  {'series':<14} {'read as':<7} {'tilts':>5}  {'angles':<16} "
                    f"{'step':<8} {'frames':<7} {'A/px':<7} verdict")
-        out.extend(row_text(row) for row in report["series"])
+        out.extend(row_text(row, color) for row in report["series"])
         mdoc_rows = [row for row in report["series"] if row["mdoc"].get("NumSubFrames")]
         for row in mdoc_rows[:3]:
             out.append(f"  {row['mdoc']['file']}: {facts_text(row['mdoc'])}")
         refused = [row for row in report["series"]
                    if row["verdict"] == "refused" and "whole folder" not in (row["refusal"] or "")]
         for row in refused:
-            out.append(f"  REFUSED {row['series']}: {row['refusal']}")
+            out.append(paint(f"  REFUSED {row['series']}: {row['refusal']}", RED, color))
     if report["warnings"]:
-        out.append("Warnings:")
-        out.extend(f"  - {warning}" for warning in report["warnings"])
+        out.append(paint("Warnings:", YELLOW, color))
+        out.extend(paint(f"  - {warning}", YELLOW, color) for warning in report["warnings"])
     if report["no_entry"]:
-        out.append(f"No entry: {report['no_entry']}.")
+        out.append(paint(f"No entry: {report['no_entry']}.", YELLOW, color))
     if report["next"]:
         out.append(f"Next: {report['next']}")
         out.extend(f"  {path}" for path in report["mdocs_candidates"])
     if report["fragment"]:
         what = ("movies, one file per tilt" if report["input"] == "frames"
                 else "one assembled stack per series, with its mdoc")
-        out += ["", f"Lane input: {report['input']} ({what}). Config fragment, once the "
-                "person has confirmed the series and tilts above:", ""]
+        out += ["", paint(f"Lane input: {report['input']} ({what}). Config fragment, once "
+                          "the person has confirmed the series and tilts above:", GREEN, color),
+                ""]
         out.extend(f"  {line}" if line else "" for line in report["fragment"].splitlines())
     return "\n".join(out)
 
@@ -1076,7 +1085,8 @@ def main(argv: list[str] | None = None) -> int:
         print("a series is given twice", file=sys.stderr)
         return 2
     report = build(args)
-    print(json.dumps(report, indent=2, default=str) if args.json else render(report))
+    print(json.dumps(report, indent=2, default=str) if args.json
+          else render(report, wanted()))
     return int(report["exit"])
 
 

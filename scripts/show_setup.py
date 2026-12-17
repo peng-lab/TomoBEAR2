@@ -64,6 +64,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from terminal_colors import GREEN, RED, YELLOW, padded, paint
+from terminal_colors import wanted as color_wanted
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -2120,7 +2123,9 @@ def build(args: argparse.Namespace) -> Report:
     return report
 
 
-def render(report: Report) -> str:
+def render(report: Report, color: bool = False) -> str:
+    """The report for a terminal. With `color`: the problems red, the notes' heading
+    yellow, and in part 5 what runs here green, what does not red."""
     out: list[str] = []
     h = report.host
     out.append(f"{h['name']} ({h['system']}), {h['where']}, user {h['user']}, {h['date']}")
@@ -2161,16 +2166,16 @@ def render(report: Report) -> str:
     if env.get("python"):
         origin = env.get("pipeline")
         out.append(f"  Python       {env['python']}")
-        out.append("  pipeline     " + ("not installed" if not origin else
+        out.append("  pipeline     " + (paint("not installed", RED, color) if not origin else
                                        f"{Path(origin).parent}"
                                        + (" (this clone)" if env.get("from_this_clone") else
-                                          " (NOT this clone)")))
+                                          paint(" (NOT this clone)", RED, color))))
         packages = env.get("packages", {})
         have = [f"{name} {packages[name]}" for name, _ in PACKAGES if packages.get(name)]
         lack = [f"{name} ({extra})" for name, extra in PACKAGES if not packages.get(name)]
         out.append("  packages     " + (", ".join(have) or "none"))
         if lack:
-            out.append("  missing      " + ", ".join(lack))
+            out.append(paint("  missing      " + ", ".join(lack), YELLOW, color))
         if env.get("torch_line"):
             out.append(f"  PyTorch      {env['torch_line']}")
     elif env.get("error"):
@@ -2233,12 +2238,14 @@ def render(report: Report) -> str:
 
     out.append(f"\n5. What can run here: {gpu.get('mode', '')}")
     marks = {"yes": "yes", "cpu": "CPU", "no": "no", "?": "?"}
+    mark_colours = {"yes": GREEN, "cpu": GREEN, "no": RED, "?": YELLOW}
     for step in report.steps:
         if step["in_lane"] == "no":
             continue
         which = f"only lanes with {step['lanes']}" if step["lanes"] and not step["in_lane"] else ""
         why = "; ".join(part for part in (step["why"], which) if part)
-        out.append(f"  {step['name']:<29} {marks[step['status']]:<4} {why}")
+        mark = padded(marks[step["status"]], 4, mark_colours.get(step["status"]), color)
+        out.append(f"  {step['name']:<29} {mark} {why}")
     runs = [step["name"] for step in report.steps
             if step["status"] in ("yes", "cpu") and step["in_lane"] != "no"]
     not_here = [step["name"] for step in report.steps
@@ -2249,10 +2256,13 @@ def render(report: Report) -> str:
 
     problems = [finding for finding in report.findings if finding.problem]
     notes = [finding for finding in report.findings if not finding.problem]
-    out.append(f"\nProblems ({len(problems)})" + ("" if problems else ": none"))
-    out.extend(f"- {finding.text}" + (f" ({finding.entry})" if finding.entry else "")
+    out.append("\n" + paint(f"Problems ({len(problems)})" + ("" if problems else ": none"),
+                            RED if problems else GREEN, color))
+    out.extend(paint(f"- {finding.text}" + (f" ({finding.entry})" if finding.entry else ""),
+                     RED, color)
                for finding in problems)
-    out.append(f"\nNotes ({len(notes)})" + ("" if notes else ": none"))
+    out.append("\n" + paint(f"Notes ({len(notes)})" + ("" if notes else ": none"),
+                            YELLOW if notes else None, color))
     out.extend(f"- {finding.text}" + (f" ({finding.entry})" if finding.entry else "")
                for finding in notes)
     out.append("\nEntries are in docs/agent/playbook/: E- in cluster.md, I- in install.md, "
@@ -2300,7 +2310,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(asdict(report), indent=2))
     else:
-        print(render(report))
+        print(render(report, color_wanted()))
     return 1 if any(finding.problem for finding in report.findings) else 0
 
 

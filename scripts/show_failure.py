@@ -69,6 +69,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_series  # noqa: E402
 import show_project  # noqa: E402
+from terminal_colors import GREEN, RED, paint, wanted  # noqa: E402
 
 # Where each step's programs write their logs, relative to the project, with {s}
 # for the series: the folders docs/agent/pipeline_map.md lists.
@@ -537,7 +538,12 @@ def _slurm_said(entry: dict[str, Any]) -> str:
     return f"; Slurm: {slurm['state']}, exit {slurm['exit_code']}, after {slurm['elapsed']}"
 
 
-def render(result: dict[str, Any]) -> list[str]:
+def render(result: dict[str, Any], color: bool = False) -> list[str]:
+    """The failures for a terminal. With `color`, each failed step's line and the headings
+    of what stopped or failed are red; no failure, or a failure passed since, green."""
+    def red(text: str) -> str:
+        return paint(text, RED, color)
+
     count = len(result["failures"])
     early = result.get("before_start") or []
     head = (f"{result['project']}: lane {result['lane']} (variant {result['variant']}), "
@@ -547,10 +553,10 @@ def render(result: dict[str, Any]) -> list[str]:
                  "pipeline started")
     lines = [head]
     if not count and not early:
-        lines.append("no failed step on record for this lane")
+        lines.append(paint("no failed step on record for this lane", GREEN, color))
     if early:
-        lines += ["", "stopped before lane.sbatch's header, so before the preflight and any "
-                  "step (the environment, IMOD, the config):"]
+        lines += ["", red("stopped before lane.sbatch's header, so before the preflight and "
+                          "any step (the environment, IMOD, the config):")]
         for entry in early:
             if entry.get("missing"):
                 lines.append(f"  job {entry['name']} {entry['id']}: no log at {entry['log']}"
@@ -560,7 +566,7 @@ def render(result: dict[str, Any]) -> list[str]:
                          f"{entry['written']}{_slurm_said(entry)})")
             lines += _excerpt(entry["lines"], "  ") if entry["lines"] else ["      (empty)"]
     for entry in result["failures"]:
-        lines += ["", f"{entry['series']}  {entry['step']}  {_describe(entry)}"]
+        lines += ["", red(f"{entry['series']}  {entry['step']}  {_describe(entry)}")]
         job = entry.get("job")
         if job:
             lines.append(f"  {job['log']} (job {_job_name(job, result['lane'])})")
@@ -571,7 +577,7 @@ def render(result: dict[str, Any]) -> list[str]:
         if entry.get("more_logs"):
             lines.append(f"  ({entry['more_logs']} more logs from the same run not shown)")
     if result.get("rerun_since"):
-        lines += ["", "failed before, and passed when run again since:"]
+        lines += ["", paint("failed before, and passed when run again since:", GREEN, color)]
         for entry in result["rerun_since"]:
             jobs = ", ".join(_job_name(job, result["lane"]) for job in entry["jobs"])
             passed = f"; passed {entry['passed_at']}" if entry.get("passed_at") else ""
@@ -585,7 +591,8 @@ def render(result: dict[str, Any]) -> list[str]:
                          f"{later.get('id')} ({later.get('log')})")
     if result.get("qc_failures"):
         lines += [
-            "", "ran, but the result failed QC (scripts/show_project.py lists every verdict):"
+            "", red("ran, but the result failed QC (scripts/show_project.py lists every "
+                    "verdict):")
         ]
         for entry in result["qc_failures"]:
             lines.append(f"  {entry['series']}  {entry['step']}  {entry['path']}")
@@ -615,7 +622,7 @@ def main() -> int:
     if args.json:
         print(json.dumps({"config": str(args.config), **result}, indent=2))
     else:
-        print("\n".join(render(result)))
+        print("\n".join(render(result, color=wanted())))
     return 0
 
 
