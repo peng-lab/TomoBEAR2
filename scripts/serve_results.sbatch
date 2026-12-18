@@ -22,7 +22,21 @@
 set -euo pipefail
 REPO=${SLURM_SUBMIT_DIR:?not running under Slurm}
 cd "$REPO"
-source scripts/activate_env.sh
+# scripts/dashboard_server.py submits this from the pipeline's environment, which
+# --export=ALL hands over already active: activating it again starts conda's own
+# Python, 10 to 27 s on Munich nodes that had not read it, while the server's
+# Python started there in 0.4 s (18 December 2026, docs/dashboard.md). Submitted
+# from any other environment, it is activated here as every job's is.
+case "${CONDA_DEFAULT_ENV:-}" in
+    tomobear | cryoet-pipeline) submitted=${CONDA_PREFIX:-} ;;  # rename: keep
+    *) submitted="" ;;
+esac
+if [[ -n "$submitted" && "$(command -v python || true)" == "$submitted/bin/python" ]]; then
+    echo "$(date +%T) the environment as submitted: $submitted"
+else
+    source scripts/activate_env.sh
+    echo "$(date +%T) the environment activated: ${CONDA_PREFIX:-}"
+fi
 # This clone's code, whichever clone the environment's editable install names.
 export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 exec python scripts/serve_results.py "$@"

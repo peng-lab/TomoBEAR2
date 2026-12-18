@@ -1055,3 +1055,54 @@ tests/test_dashboard_mra.py one new (the listing and the revision before the run
 read). 8 of 8 mutants caught, two of them only after the last two checks were added;
 699 with test_cli, test_report, test_resolution, the dashboard's other files and
 test_assistant.
+
+**2026-12-18: the server's job keeps the environment it was submitted from.** Anna
+launched the page (job 45159338, cpusrv42): the series list came at once after the
+page opened, but the page opened late. From Slurm and the job's log: sbatch to the
+job's start 2 s, the job's start to the server's record (written once it listens)
+64 s, the record to the first request through the tunnel 5 s; on the login node the
+environment's activation and the helper's start take 1.4 to 1.8 s and 0.1 s.
+
+What the 64 s are, measured with srun on Munich nodes that had not read the
+environment (each node once, one at a time; the environment handed over by an
+activation on the login node, as `dashboard_server.py` hands it to the job):
+
+| | cpusrv63 | cpusrv90 | cpusrv64 | cpusrv91 | cpusrv71 | cpusrv92 |
+|---|---|---|---|---|---|---|
+| `conda info --base`, then `conda activate` | 26.6 + 1.6 s | 7.2 + 1.4 s | | | | |
+| `activate_env.sh` without `conda info --base` | | | 27.0 s | 12.5 s | | |
+| `activate_env.sh` as it is, run second | | | 3.9 s | 4.1 s | 15.3 s | 10.6 s |
+| the env's python, nothing imported | | | | | 0.4 s | 0.4 s |
+| the imports of `serve_results.py` | 18.5 s | 6.5 s | | | 18.7 s | 9.6 s |
+
+- The cold part of activating is the first start of conda's own Python, whichever
+  conda command makes it: without `conda info --base`, `conda activate` took the
+  same time in its place (27.0 and 12.5 s). Leaving out that one command saves one
+  warm start, about a second, so `scripts/activate_env.sh` is left as it was.
+- The env's python and the server's imports do not start conda: activating after
+  them still took 10.6 and 15.3 s on the same nodes.
+- The job inherits an activated environment: `dashboard_server.py` runs in it on the
+  login node and sbatch's `--export=ALL` hands it over (in the job,
+  `CONDA_DEFAULT_ENV=cryoet-pipeline` and `python` the env's).
+
+Change: `scripts/serve_results.sbatch` sources `activate_env.sh` only when the
+environment it was submitted from is not the pipeline's (`CONDA_DEFAULT_ENV`
+tomobear or cryoet-pipeline, and `python` on PATH that environment's own). Its log
+says which, with the time: `21:24:42 the environment as submitted: ...`.
+
+Munich, through `dashboard_server.py ensure` on the login node, as `open_dashboard`
+runs it, from a copy of the clone in the scratch folder with the gag-bin8 lane, on
+cpusrv93 (not read before): the job started at 21:24:41, took the environment as
+submitted at 21:24:42 and wrote its record at 21:25:10, 29 s, of them about 28 s
+the imports; `ensure` answered after 35 s. `activate_env.sh` on the same node
+afterwards took 12.4 s, so the job would have taken about 41 s. Job cancelled, the
+copy deleted.
+
+Left: the imports, 6.5 to 28 s on cold nodes (zarr from `reports/collect.py`,
+typer, pydantic models); and a server that has run out its 12 h is started again,
+so each launch after that pays this start.
+
+Tests: tests/test_dashboard_launch.py, the job script in a stand-in clone (kept for
+cryoet-pipeline and tomobear; activated when submitted without it, from another
+environment, or with another python first on PATH); 4 of 4 mutants caught; 108 with
+test_dashboard and test_rename_to_tomobear.

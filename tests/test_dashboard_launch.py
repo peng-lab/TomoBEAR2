@@ -809,3 +809,63 @@ def test_settings_are_remembered_and_the_command_line_wins(tmp_path: Path) -> No
     assert command.startswith("bash -c ")
     assert "source scripts/activate_env.sh >&2" in command
     assert "--sbatch-arg=--partition=cpu_p" in command and "--wait 300" in command
+
+
+# ---- the server's job script ------------------------------------------------------------
+
+JOB_STUB_ACTIVATE = """echo activated >> "$LOG"
+export CONDA_DEFAULT_ENV=cryoet-pipeline CONDA_PREFIX="$ENV_DIR"
+export PATH="$ENV_DIR/bin:$PATH"
+"""
+
+JOB_STUB_PYTHON = """#!/bin/bash
+echo "$0 $* PYTHONPATH=$PYTHONPATH" >> "$LOG"
+"""
+
+
+def _run_job_script(tmp_path: Path, submitted_env: str | None, python_from: str) -> list[str]:
+    """scripts/serve_results.sbatch in a stand-in clone: activate_env.sh only writes
+    down that it ran; `python` is a script in the env, or in another folder first
+    on PATH, that writes down how it was called."""
+
+    repo = tmp_path / "clone"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "activate_env.sh").write_text(JOB_STUB_ACTIVATE)
+    log = tmp_path / "log"
+    log.write_text("")
+    pythons = {}
+    for name in ("env", "other"):
+        exe = tmp_path / name / "bin" / "python"
+        exe.parent.mkdir(parents=True)
+        exe.write_text(JOB_STUB_PYTHON)
+        exe.chmod(0o755)
+        pythons[name] = exe
+    env = {"LOG": str(log), "ENV_DIR": str(tmp_path / "env"), "SLURM_SUBMIT_DIR": str(repo),
+           "PATH": f"{pythons[python_from].parent}:/usr/bin:/bin"}
+    if submitted_env is not None:
+        env.update(CONDA_DEFAULT_ENV=submitted_env, CONDA_PREFIX=str(tmp_path / "env"))
+    script = Path(__file__).resolve().parents[1] / "scripts" / "serve_results.sbatch"
+    done = subprocess.run(["bash", str(script), "--lane", "lane.toml"], env=env,
+                          capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    lines = log.read_text().splitlines()
+    # Whichever way, the env's python serves this clone's code.
+    assert lines[-1] == (f"{pythons['env']} scripts/serve_results.py --lane lane.toml "
+                         f"PYTHONPATH={repo / 'src'}")
+    return lines
+
+
+@pytest.mark.parametrize("submitted_env", ["cryoet-pipeline", "tomobear"])  # rename: keep
+def test_the_servers_job_keeps_the_pipelines_environment_it_was_submitted_from(
+        tmp_path: Path, submitted_env: str) -> None:
+    assert "activated" not in _run_job_script(tmp_path, submitted_env, "env")
+
+
+@pytest.mark.parametrize(("submitted_env", "python_from"), [
+    (None, "other"),  # submitted from a shell without the pipeline's environment
+    ("base", "env"),  # from another environment
+    ("cryoet-pipeline", "other"),  # its name, but another python first on PATH  # rename: keep
+])
+def test_the_servers_job_activates_the_environment_when_it_was_not_submitted_from_it(
+        tmp_path: Path, submitted_env: str | None, python_from: str) -> None:
+    assert "activated" in _run_job_script(tmp_path, submitted_env, python_from)
