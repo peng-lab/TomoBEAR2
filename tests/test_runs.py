@@ -110,3 +110,55 @@ def test_what_a_killed_attempt_left_is_moved_aside_before_the_next(tmp_path: Pat
     assert clear_abandoned(node) == [tmp_path / "plan" / "attempts" / "1234"]
     assert not leftover.exists() and (tmp_path / "plan" / "attempts" / "1234" / "half.mrc").exists()
     assert clear_abandoned(node) == []
+
+
+def _git_that(times_out: str | None = None, missing: bool = False):
+    """A stand-in for subprocess.run: git that is not there, or that gives no answer
+    in time to the command `times_out` names and a clean answer to the rest."""
+
+    import subprocess
+
+    def run(command, **options):
+        if missing:
+            raise FileNotFoundError("git")
+        if times_out is not None and times_out in command:
+            raise subprocess.TimeoutExpired(command, options.get("timeout"))
+        answer = "abc1234\n" if "rev-parse" in command else ""
+        return subprocess.CompletedProcess(command, 0, stdout=answer, stderr="")
+
+    return run
+
+
+def test_a_git_status_that_times_out_leaves_the_commit_and_dirty_unknown(monkeypatch) -> None:
+    import tomobear.runs as runs
+
+    monkeypatch.setattr(runs.subprocess, "run", _git_that(times_out="status"))
+    record = runs.code_record()
+    assert record["commit"] == "abc1234"
+    assert record["dirty"] == "unknown"
+
+
+def test_a_commit_git_does_not_give_in_time_or_at_all_is_left_out(monkeypatch) -> None:
+    import tomobear.runs as runs
+
+    for git in (_git_that(times_out="rev-parse"), _git_that(missing=True)):
+        monkeypatch.setattr(runs.subprocess, "run", git)
+        record = runs.code_record()
+        assert "commit" not in record and "dirty" not in record
+        assert "package" in record
+
+
+def test_a_clean_source_records_its_commit_and_no_dirty(monkeypatch) -> None:
+    import tomobear.runs as runs
+
+    monkeypatch.setattr(runs.subprocess, "run", _git_that())
+    assert runs.code_record() == {"package": runs.code_record()["package"], "commit": "abc1234"}
+
+
+def test_the_report_says_when_uncommitted_changes_were_not_read() -> None:
+    from tomobear.reports.classification_reader import _dirty_note
+
+    assert _dirty_note(None) == ""
+    assert _dirty_note("true") == " with uncommitted changes"
+    assert "not read" in _dirty_note("unknown")
+    assert "with uncommitted changes" not in _dirty_note("unknown")

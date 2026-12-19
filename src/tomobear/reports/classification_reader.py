@@ -524,6 +524,14 @@ def _spans(numbers: Sequence[int]) -> str:
     return ("iterations " if len(numbers) > 1 else "iteration ") + text
 
 
+def _dirty_note(dirty: str | None) -> str:
+    """What a run record's `dirty` says after its commit (tomobear.runs.code_record)."""
+
+    if dirty == "unknown":
+        return ", uncommitted changes not read (git status timed out)"
+    return " with uncommitted changes" if dirty else ""
+
+
 def _parameters(
     *, plan: Mapping[str, Any], base: Path, starting: Mapping[str, np.ndarray], box: int,
     spacing: float | None, spacing_source: str, series: Mapping[int, str], particles: str,
@@ -610,8 +618,7 @@ def _parameters(
     if early_stop is not None and not stops:
         add("Early stop", "rounds", "none ended early")
 
-    commits = {record.code.get("commit", "?") + (" with uncommitted changes"
-                                                 if record.code.get("dirty") else "")
+    commits = {record.code.get("commit", "?") + _dirty_note(record.code.get("dirty"))
                for record in records}
     if len(commits) == 1:
         add("Execution", "code", f"commit {commits.pop()}")
