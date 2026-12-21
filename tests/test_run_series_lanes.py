@@ -81,6 +81,19 @@ def test_a_volume_split_renders_as_a_valid_option_in_either_chain(lane):
     assert "--pytom-volume-split" not in unsplit["pick-particles"]
 
 
+@pytest.mark.parametrize("value, kept", [(True, True), (False, False), (None, False)],
+                         ids=["true", "false", "unset"])
+def test_the_score_volume_is_kept_only_when_the_lane_asks(value, kept):
+    # A GB or two a series: off unless asked, and the flag the CLI knows when asked.
+    config = copy.deepcopy(_lane("gag-bin8"))
+    config["pick"].pop("keep_score_volume", None)
+    if value is not None:
+        config["pick"]["keep_score_volume"] = value
+    _assert_valid_commands(config, f"keep_score_volume={value}")
+    steps = dict(run_series.build_steps(config, Path("outputs/project"), "TS_X"))
+    assert ("--pytom-keep-score-volume" in steps["pick-particles"]) is kept
+
+
 def test_seed_views_render_as_a_valid_option_only_when_set():
     # No lane sets it yet, so the test of every lane's commands cannot see it.
     group = typer.main.get_command(cli.app)
@@ -189,7 +202,7 @@ def test_a_copy_that_names_no_file_is_matched_against_its_own_folder(tmp_path):
 def test_a_folder_or_broken_toml_is_refused_without_a_traceback(monkeypatch, tmp_path):
     monkeypatch.chdir(ROOT)
     with pytest.raises(SystemExit, match="configs/lanes is a folder, not a lane config; "
-                       "the configs in it: example.toml, gag-bin8.toml"):
+                       "the configs in it: example.toml, gag-bin8-nomask.toml, gag-bin8.toml"):
         run_series.read_config(Path("configs/lanes"))
     broken = tmp_path / "lane.toml"
     broken.write_text("[run\n")

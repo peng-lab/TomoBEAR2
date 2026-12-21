@@ -294,6 +294,9 @@ gpu_ids = "0"
 # z_axis_symmetry = 4
 # If picking runs out of GPU memory, split the tomogram: "x,y,z" pieces.
 # volume_split = "2,2,1"
+# Keep the score and angle volumes beside the picks (about a GB each per series
+# at bin8), to try another cut-off, exclusion distance or mask without a re-match.
+# keep_score_volume = true
 # Only for particles that sit on or next to membranes (needs [segment]): search
 # only inside the membrane segmentation, grown by the dilation, in tomogram
 # pixels. Off for anything else: with it on, a cytosolic particle is searched

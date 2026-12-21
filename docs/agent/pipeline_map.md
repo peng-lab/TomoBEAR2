@@ -513,6 +513,10 @@ checks the files and the answers on the imports' lists before the queue.
   - `ctf_weighting` → `--pytom-ctf-weighting` or its `--no-` form;
   - `gpu_ids`* → `--pytom-gpu-ids`;
   - `volume_split` → `--pytom-volume-split` (e.g. `"2,2,1"`);
+  - `keep_score_volume` → `--pytom-keep-score-volume`: the score and angle
+    volumes kept beside the picks, about a GB each per series at bin8, so a
+    cut-off, an exclusion distance or a mask can be tried again without a
+    re-match. Left out, off;
   - `use_segmentation_mask` → `--use-segmentation-mask` or its `--no-` form.
     It needs `[segment]`, except with `[lane] tomogram_variant`, where it
     means the other lane's membranes and, left out, renders the `--no-` form;

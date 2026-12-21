@@ -1,0 +1,136 @@
+# Lane C on the five series of the RELION 5 tomography tutorial, EMPIAR-10164
+# TS_01 TS_03 TS_43 TS_45 TS_54: HIV-1 Gag from movies to bin8 particles, the
+# from-movies line compared with Celeris's (2026-12-21). Every value is
+# gag-bin8.toml's, which explains each; only the project, the series and the
+# stages' time limits differ. outputs/hiv holds gag-bin8's TS_01 and TS_43 from
+# October 2026, the first of them aligned before the 16 October fix to the
+# aligned stacks' size, so all five run here with today's code in a project of
+# their own. gag-bin8-nomask.toml searches these tomograms again without the
+# membrane mask.
+#
+# init runs once for the five, from submit_lanes.py, when the project does not
+# exist yet: wait for all five series' movies and mdocs before submitting.
+
+[lane]
+name = "gag5-bin8"
+input = "frames"
+variant = "bin8"
+
+[run]
+# In Munich outputs/hiv is a link into /ictstr01/groups/aih/anna.berdichevskaia,
+# the clone's own share being full: make outputs/hiv5 such a link before the
+# first submission, or init writes the project onto the share.
+project = "outputs/hiv5"
+series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
+
+# gag-bin8's stages, each one job over the five series in turn. Its limits were
+# set for two series; these are 2.5 times them, not measured times. Picking took
+# 22-37 min a series in October; scripts/show_timings.py on outputs/hiv gives the
+# rest.
+[[run.stage]]
+name = "motion"
+from = "prepare-tilt-series"
+until = "prepare-tilt-series"
+time = "8:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
+          "--cpus-per-task=8", "--mem=64G"]
+
+[[run.stage]]
+name = "cpu"
+from = "align-tilt-series"
+until = "reconstruct-tomogram"
+time = "20:00:00"
+sbatch = ["--partition=cpu_p", "--qos=cpu_normal", "--cpus-per-task=8", "--mem=32G"]
+
+[[run.stage]]
+name = "gpu"
+from = "segment-tomogram"
+until = "extract-particles"
+time = "40:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
+          "--cpus-per-task=8", "--mem=64G"]
+
+[data]
+# EDIT if the three added series went elsewhere: both folders must hold all five,
+# as download-empiar lays them out (data/frames, data/mdoc-files).
+frames = "data/empiar-10164/data/frames"
+mdocs = "data/empiar-10164/data/mdoc-files"
+
+[motion]
+backend = "motioncor3"
+pixel_size_angstrom = 0.675
+patch_x = 5
+patch_y = 5
+gpu = 0
+storage_policy = "working"
+
+[binning]
+ctf_fit = 4
+tomogram = 8
+
+[align]
+binning = 8
+min_std_ratio = 0.2
+
+[qc_coarse]
+preview_binning = 16
+residual_warning_px = 2.0
+
+[fiducials]
+seed_backend = "imod-autofidseed"
+track_backend = "imod-beadtrack"
+tracking_binning = 4
+fiducial_diameter_nm = 10.0
+raw_pixel_spacing_angstrom = 0.675
+
+[fine_align]
+robust_fitting = true
+auto_prune_outliers = true
+surfaces_to_analyze = 2
+
+[reconstruct]
+# Thickness left to the bead analysis, as in gag-bin8.toml.
+
+[ctf]
+voltage_kv = 300.0
+spherical_aberration_mm = 2.7
+amplitude_contrast = 0.07
+min_defocus_angstrom = 10000
+max_defocus_angstrom = 60000
+
+[segment]
+executable = "$MEMBRAIN_EXE"
+model = "$MEMBRAIN_CKPT"
+sliding_window_size = 160
+test_time_augmentation = true
+
+[template]
+emdb_id = "EMD-2638"
+mask_radius_px = 12
+box_size_px = 28
+low_pass_angstrom = 10.8
+
+[pick]
+particle_diameter_angstrom = 130.0
+extract_particle_diameter_angstrom = 80.0
+number_of_particles = 3000
+number_of_false_positives = 100.0
+tophat_filter = false
+low_pass_angstrom = 20.0
+random_phase_correction = true
+per_tilt_weighting = true
+spectral_whitening = true
+gpu_ids = "0"
+volume_split = "2,2,1"
+use_segmentation_mask = true
+segmentation_mask_dilation_px = 40
+
+[extract]
+box_size_px = 64
+
+[executables]
+motioncor3 = "$MOTIONCOR3"
+pytom_create_template = "$PYTOMO_MP_DIR/pytom_create_template.py"
+pytom_create_mask = "$PYTOMO_MP_DIR/pytom_create_mask.py"
+pytom_match_template = "$PYTOMO_MP_DIR/pytom_match_template.py"
+pytom_extract_candidates = "$PYTOMO_MP_DIR/pytom_extract_candidates.py"
