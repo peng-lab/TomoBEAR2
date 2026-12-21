@@ -38,7 +38,13 @@ For each iteration it prints
   there. Ours below ours at Dynamo's orientation: our search missed a peak it
   scores, the port's fault. A CC of exactly 1 on either side is the subpixel
   spline overshooting and set to 1, as Dynamo sets it: its formula is unstable
-  and the overshoot does not repeat across machines;
+  and the overshoot does not repeat across machines. Dynamo's CC above ours at its
+  orientation with its z shift a whole number in the table is Dynamo's
+  single-precision subpixel spline failing on a flat peak: it leaves the integer
+  peak's z and writes a CC we do not reproduce, a simple fraction to five digits
+  (sel45, 2026-10-05: tags 1118, 1415, 863 and 303; gag_c6, 2026-12-21: 135 at
+  z -2 and CC 15/28, 380 at -1 and 3/8, 115 at -3 and 47/128, the same particles at
+  fractional z and ordinary CCs in the iteration between);
 - with a classification mask, each particle's CC under it against Dynamo's column 11,
   and how many particles Dynamo's own column 10 would have put in another class than
   its column 11 did: none, and the classification mask changed nothing to check;
@@ -56,8 +62,8 @@ For each iteration it prints
 An iteration passes when
 - the searches' medians are within 0.01 deg, 0.01 px and 1e-4 of Dynamo's (the free
   run's iteration 1 on g2atan, 2026-10-29, gave 0.002 deg, 0.000 px and 2.5e-6);
-- at most 5% of them end elsewhere, each a near-tie, Dynamo stopping short or a
-  spline at 1;
+- at most 5% of them end elsewhere, each a near-tie, Dynamo stopping short, a
+  spline at 1 or Dynamo's spline at a whole z shift;
 - with a classification mask, the CCs under it at our poses are within 1e-4 of
   Dynamo's (median), and at Dynamo's poses as its table holds them within 1e-5 each;
 - every sampled particle outside Dynamo's class ties between the two channels in
@@ -103,6 +109,9 @@ MEDIAN_DEG, MEDIAN_PX, MEDIAN_CC = 0.01, 0.01, 1e-4
 TABLE_CC = 1e-5
 # The share of searches that may end elsewhere, every one of them explained.
 APART = 0.05
+# A z shift this close to a whole number is one: Dynamo writes a whole number as
+# such ("-2"), and a fractional shift below 10 px to 1e-4 (five significant digits).
+WHOLE = 1e-9
 # A prepared reference against Dynamo's, as a fraction of its std (Dynamo's toys,
 # 2026-10-29: 2e-7, its float32 files).
 PREPARED = 1e-4
@@ -216,8 +225,9 @@ def _candidates(settings: core.SearchSettings, start: np.ndarray, found: np.ndar
     return total
 
 
-def _kind(ours: float, theirs: float, at_theirs: float) -> str:
-    """What three CCs make of a search that ended away from Dynamo's pose."""
+def _kind(ours: float, theirs: float, at_theirs: float, their_z: float | None = None) -> str:
+    """What three CCs make of a search that ended away from Dynamo's pose, and, given,
+    Dynamo's z shift as its table holds it."""
 
     if max(ours, theirs) >= 1:
         # The subpixel spline overshot past 1 and was set to 1, as Dynamo sets it
@@ -227,6 +237,10 @@ def _kind(ours: float, theirs: float, at_theirs: float) -> str:
     if at_theirs > ours + TIE:
         return "missed peak"
     if theirs > at_theirs + TIE:
+        if their_z is not None and abs(their_z - round(their_z)) <= WHOLE:
+            # Dynamo's single-precision spline on a flat peak: the integer peak's z
+            # left as it was and a CC nobody reproduces (sel45; gag_c6).
+            return "spline at a whole z shift"
         return "not reproduced"
     if ours > max(theirs, at_theirs) + TIE:
         return "Dynamo short"
@@ -425,9 +439,10 @@ def check(iteration: Iteration, plan: MraPlan, project: Path, sample: np.ndarray
                        np.array([row[SHIFT] for row in rows]))},
             [_tilts(row) for row in rows], plan.soft_mask, fixed, workers=workers,
             search=search, assembly="mra", symmetry=symmetry, fmasks=iteration.fmasks)
-        for entry, at_theirs in zip(away, again.searches[channel].correlations, strict=True):
+        for entry, row, at_theirs in zip(away, rows, again.searches[channel].correlations,
+                                         strict=True):
             _, tag, apart_degrees, apart_pixels, ours, theirs = entry
-            kind = _kind(ours, theirs, float(at_theirs))
+            kind = _kind(ours, theirs, float(at_theirs), their_z=float(row[SHIFT][2]))
             kinds[kind] += 1
             listed.append(f"  channel {channel}, tag {tag}: {apart_degrees:.2f} deg and "
                           f"{apart_pixels:.2f} px from Dynamo's pose; CC ours {ours:.5f}, "
