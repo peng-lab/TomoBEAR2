@@ -1,12 +1,12 @@
 # Lane C on the five series of the RELION 5 tomography tutorial, EMPIAR-10164
 # TS_01 TS_03 TS_43 TS_45 TS_54: HIV-1 Gag from movies to bin8 particles, the
 # from-movies line compared with Celeris's (2026-12-21). Every value is
-# gag-bin8.toml's, which explains each; only the project, the series and the
-# stages' time limits differ. outputs/hiv holds gag-bin8's TS_01 and TS_43 from
-# October 2026, the first of them aligned before the 16 October fix to the
-# aligned stacks' size, so all five run here with today's code in a project of
-# their own. gag-bin8-nomask.toml searches these tomograms again without the
-# membrane mask.
+# gag-bin8.toml's, which explains each, but for the project, the series, the
+# stages' time limits and the count of picks. outputs/hiv holds gag-bin8's TS_01
+# and TS_43 from October 2026, the first of them aligned before the 16 October
+# fix to the aligned stacks' size, so all five run here with today's code in a
+# project of their own. gag-bin8-nomask.toml searches these tomograms again
+# without the membrane mask.
 #
 # init runs once for the five, from submit_lanes.py, when the project does not
 # exist yet: wait for all five series' movies and mdocs before submitting.
@@ -113,8 +113,16 @@ low_pass_angstrom = 10.8
 [pick]
 particle_diameter_angstrom = 130.0
 extract_particle_diameter_angstrom = 80.0
-number_of_particles = 3000
-number_of_false_positives = 100.0
+# The count, by the lab's rule twice the particles expected in a tomogram, with
+# no score floor: classification sorts the doubtful half. Expected: RELION-5's
+# tomography pipeline kept 9,053 particles after Class3D on these five series,
+# 21,660 before it (sphere picks with duplicates removed), as its paper gives
+# them (FEBS Open Bio, doi 10.1002/2211-5463.13873; not checked against the
+# tutorial's STAR files): 1,811 a tomogram on average, the split by series not
+# published. gag-bin8's cap of 3000 and its floor of 100 false positives are
+# gone: with the floor, pick-particles stops at it whatever the count, and the
+# count and a cap are refused together.
+expected_particles_per_tomogram = 1800
 tophat_filter = false
 low_pass_angstrom = 20.0
 random_phase_correction = true

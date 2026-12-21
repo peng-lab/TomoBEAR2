@@ -8,22 +8,29 @@
 #
 # One change from gag5-bin8.toml: use_segmentation_mask = false, the dilation line
 # gone with it. The score and angle volumes are kept (keep_score_volume), so the
-# cut-off, the cap and other masks can be tried on this one search afterwards
-# without a re-match; the number_of_particles cap of 3000 stays gag5-bin8's.
+# cut-off, the count and other masks can be tried on this one search afterwards
+# without a re-match. The count stays gag5-bin8's, twice the 1,800 expected in a
+# tomogram with no floor, now spread over the whole volume: gold and edges take
+# some of it, and top views score lower. If the poles look cut short, the kept
+# volumes give a larger count without a re-match
+# (scripts/reextract_candidates.py --number-of-particles).
 #
 # Run it after gag5-bin8 has made its tomograms and membranes: this lane reads the
 # tomograms under gag5-bin8's label ([lane] tomogram_variant), its chain begins at
 # prepare-template, and nothing before picking runs again. Its outputs carry its
 # own label, bin8-nomask; gag5-bin8's picks are not touched.
 #
-# The reading (not in the pipeline): only this lane's picks, one map and one
-# cut-off; the masked search's cut-off came from noise statistics over another
-# region, so its picks are not comparable one for one. Each pick inside or outside
-# gag5-bin8's dilated mask; per VLP, a sphere fitted to the picks inside; a pick
-# outside that lies on its sphere near a pole, ~14 px (7.5-8 nm) from its
-# neighbours, is a Gag hexamer the mask dropped. Its pose is no evidence: at a
-# pole the radial direction is the beam, and pytom's poses of weak matches lean
-# to the beam anyway.
+# The reading is scripts/mask_vlp_caps.py, not a pipeline step:
+#   python scripts/mask_vlp_caps.py --project outputs/hiv5 \
+#       --config configs/lanes/gag5-bin8.toml --unmasked bin8-nomask
+# It reads only this lane's picks, one map and one cut-off: the masked search's
+# cut-off came from noise statistics over another region, so its picks are not
+# comparable one for one. Each pick is inside or outside gag5-bin8's dilated
+# mask; each VLP is a sphere fitted to its segmented membrane; a pick outside the
+# mask on the lattice layer under that sphere, near a pole, ~14 px (7.5-8 nm)
+# from its neighbours, is a Gag hexamer the mask dropped. Its pose is no
+# evidence: at a pole the radial direction is the beam, and pytom's poses of weak
+# matches lean to the beam anyway.
 #
 # The combination "tomograms of another lane" had not run on real data when this
 # was written.
@@ -63,8 +70,7 @@ low_pass_angstrom = 10.8
 [pick]
 particle_diameter_angstrom = 130.0
 extract_particle_diameter_angstrom = 80.0
-number_of_particles = 3000
-number_of_false_positives = 100.0
+expected_particles_per_tomogram = 1800
 tophat_filter = false
 low_pass_angstrom = 20.0
 random_phase_correction = true
