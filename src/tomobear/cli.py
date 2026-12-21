@@ -129,6 +129,7 @@ from tomobear.empiar import (
     DEFAULT_RETRIES,
     DEFAULT_RETRY_WAIT_S,
     DEFAULT_TILT_SERIES,
+    DEFAULT_TIMEOUT_S,
     DownloadGaveUp,
     build_empiar_file_list,
     download_files,
@@ -791,6 +792,16 @@ def download_empiar(
             help="Seconds before the first retry; each later wait doubles, up to 10 minutes.",
         ),
     ] = DEFAULT_RETRY_WAIT_S,
+    timeout: Annotated[
+        float,
+        typer.Option(
+            min=1.0,
+            help=(
+                "Seconds a connection may bring nothing before it counts as dropped "
+                "and is retried, resuming from what arrived."
+            ),
+        ),
+    ] = DEFAULT_TIMEOUT_S,
 ) -> None:
     """Download selected tilt-series from one EMPIAR deposition without browser ZIPs."""
 
@@ -812,6 +823,7 @@ def download_empiar(
             selected_layout,
             retries=retries,
             retry_wait_s=retry_wait,
+            timeout_s=timeout,
             progress=typer.echo,
         )
         typer.echo(f"selected {len(files)} files")
@@ -828,6 +840,7 @@ def download_empiar(
             progress=typer.echo,
             retries=retries,
             retry_wait_s=retry_wait,
+            timeout_s=timeout,
         )
     except DownloadGaveUp as exc:
         typer.echo(

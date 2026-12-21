@@ -484,6 +484,12 @@ too, the command says so and stops; files already complete are kept, and
 running the same command again resumes the rest. For a long unattended
 download, `--retries 20` waits up to about three hours.
 
+A connection can also go quiet without closing, and without a timeout it is
+waited on for ever: on 21 December 2026 a download in Munich stopped partway
+through a frame, and a run started again an hour later wrote nothing while its
+process ran on. So a connection that brings nothing for 60 s (`--timeout`)
+counts as dropped, and is retried and resumed like one.
+
 Initialize a local project manifest after the files are present:
 
 ```bash
