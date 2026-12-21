@@ -513,6 +513,41 @@ alignment solved without one; not decided.
   Slurm tasks than MPI ranks, and puts that directory in /dev/shm unless
   `RELION5_MPI_TMPDIR` names another.
   (`relion/xchu/v5` loads but puts no relion_refine on PATH.)
+- **RELION where no site gives one.** Munich, 21 December 2026: no module system and
+  no `relion_refine` on PATH, `apptainer` present. `scripts/build_relion.sh` builds
+  RELION 5.0.1 with CUDA into one prefix: `fetch PREFIX` on the submit node makes it
+  a conda-forge environment (Open MPI 5, FFTW, libtiff, libpng, libjpeg, zlib, CMake
+  below 4 for RELION's FindCUDA, gcc 12 with a glibc 2.34 sysroot) and clones the
+  tag; `build PREFIX`, as a job on a node with the CUDA toolkit, compiles with that
+  gcc and the node's nvcc for `sm_80` (A100; an H100 runs its compute_80 code after
+  a JIT step), installs into the prefix and checks the programs an export and a
+  tutorial-style chain call, CUDA in `relion_refine --version`, and two ranks under
+  `mpirun`. Then `RELION5_HOME=PREFIX` alone serves relion_commands.sh, mpirun
+  included. Why gcc 12 and `-D_LIBCUDACXX_USE_REMOVE_REFERENCE_T_FALLBACK`: every
+  .cu file stopped in CUDA 12.9's own headers with "use of built-in trait
+  '__remove_reference(_Tp)' in function signature" (`cuda/std/__utility/forward.h`,
+  `move.h`), with Munich's system gcc 14.3.1 (job 45271686, Rocky Linux 10.2) and
+  with conda-forge's gcc 13.4.0 (job 45273612). CCCL keeps that built-in out of
+  `remove_reference_t` for GCC, so most likely nvcc's front end, imitating a gcc
+  that has it, writes it into the code gcc gets (not confirmed); gcc 12 has no such
+  built-in, and the define is CCCL's own switch to the plain template. With both,
+  job 45274132 (gpusrv33, 2026-12-21) compiled and installed everything, and
+  `relion_refine --version` named CUDA; then the two MPI ranks never started:
+  conda-forge's Open MPI went through UCX onto InfiniBand, whose buffers must be
+  locked in memory, and a job here may lock 8 MB (`ulimit -l 8192`, which Slurm
+  passes on from the submit node), so UCX wrote 3 million "ibv_reg_mr ... Cannot
+  allocate memory" lines (a 628 MB log). `build` now adds `pml = ob1`,
+  `btl = self,sm,tcp` and `osc = ^ucx` to the prefix's own
+  `etc/openmpi-mca-params.conf`, read only by that prefix's mpirun: shared memory on
+  one node, TCP between nodes, no UCX. The check shows its first 20 lines of mpirun
+  output only. Job 45276398 (gpusrv51, 2026-12-21, 5 min, the build folder kept)
+  wrote those lines and passed every check, both ranks included, with `ulimit -l`
+  still 8192. Munich's RELION is
+  `RELION5_HOME=/ictstr01/groups/aih/anna.berdichevskaia/apps/relion-5.0.1`. Its
+  first use: `relion_postprocess` on the RELION 5 tutorial's job078 half maps gave
+  the tutorial's own job079 to the last digit (docs/hiv_relion_tutorial.md). It ran
+  on a GPU node; whether the programs start on a CPU node, without
+  /usr/local/cuda-12, is not known.
 
 ## RELION 5 on a Mac, for checks
 
