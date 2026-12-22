@@ -29,8 +29,9 @@ series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
 # (sacctmgr, 22 December 2026; 40 h was refused), and in October its steps,
 # segment-tomogram to extract-particles, took at most 53 min a series on TS_01
 # and TS_43 (scripts/show_timings.py on outputs/hiv), 4.4 h for five, in
-# tomograms 177 and 301 px deep. At [reconstruct] thickness = 500 segmentation
-# and search grow with the volume, so perhaps twice that; unmeasured.
+# tomograms 177 and 301 px deep. At [reconstruct] thickness = 600 segmentation
+# and search grow with the volume, so perhaps twice that or a little more
+# (8.8 h if all five took TS_01's time scaled by 600/301); unmeasured.
 [[run.stage]]
 name = "motion"
 from = "prepare-tilt-series"
@@ -114,18 +115,28 @@ surfaces_to_analyze = 2
 max_pruned_fraction = 0.06
 
 [reconstruct]
-# 500 px at bin8, 270 nm, the depth the RELION tutorial reconstructs these
-# series with (--d 2000 at 1.35 A, Tomograms/job006). The beads' thickness cut
-# the VLPs: on 22 December it gave 284, 208, 167, 247 and 113 px (153 to 61 nm)
-# for TS_01, TS_03, TS_43, TS_45 and TS_54, while the VLPs are about 100 nm
-# across. In TS_54, 5 px under the top face, the VLPs are still whole rings
-# 170-200 px wide, so the face cuts them near their equators; its beads lie
-# mostly in one corner. For TS_43 the two-surface fit sorted 2 of 14 points
-# onto the surfaces, and fine-align's QC calls the thickness the offset of a
-# stray point. The slab stays centred where the beads put it and tilted as
-# they say; only its depth is set here. The rule leaves it to the beads, which
-# measure the ice between them, not the VLPs.
-thickness = 500
+# 600 px at bin8, 324 nm. The beads' thickness cut the VLPs: on 22 December it
+# gave 284, 208, 167, 247 and 113 px (153 to 61 nm) for TS_01, TS_03, TS_43,
+# TS_45 and TS_54, while the VLPs are about 100 nm across. In TS_54, 5 px under
+# the top face, the VLPs were still whole rings 170-200 px wide, so the face cut
+# them near their equators; its beads lie mostly in one corner. For TS_43 the
+# two-surface fit sorted 2 of 14 points onto the surfaces, and fine-align's QC
+# calls the thickness the offset of a stray point.
+# 500 px, the RELION tutorial's depth (--d 2000 at 1.35 A, Tomograms/job006),
+# was tried first (job 45344073). In TS_01, TS_03, TS_43 and TS_45 both ice
+# surfaces show and everything lies inside, 40-60 px from the faces in TS_01
+# and 100 px or more in the others. In TS_54 the bottom 150 px are empty and no
+# surface shows; at least one VLP near x 850, axis 800 is still a ring about
+# 130 px across at heights 492-497, so the top face cut it. A VLP 150-180 px
+# across would reach about 525-535 px; 600 px reaches 549 in that frame.
+# TS_54's positioning is the largest of the five (angle offset -14.3 deg,
+# X-axis tilt -12.6 deg); whether the bead fit tilted its slab is not known.
+# A lane sets one depth for every series and has no z shift, so the others
+# get 100 px more of empty ice.
+# The slab stays centred where the beads put it and tilted as they say; only
+# its depth is set here. The rule leaves it to the beads, which measure the
+# ice between them, not the VLPs.
+thickness = 600
 
 [ctf]
 voltage_kv = 300.0
