@@ -2,6 +2,8 @@
 overwritten only with --overwrite, every dry run and submission goes into the
 project's journal, and the assistant submits only the dry run it showed."""
 
+import copy
+import dataclasses
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import time
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -543,6 +546,215 @@ def test_a_branch_and_the_mra_of_another_branch_need_not_wait_for_each_other(tmp
     # Decoys come from another lane, whose labels the config does not say.
     assert submit_lanes.particles_lineage(
         {**main_cfg, "mra": {"decoy_label": "decoys"}}, str(project), ["161"]) is None
+
+
+def _hiv_lane(name: str, project: Path, **pick: Any) -> tuple[Path, dict, submit_lanes.Plan]:
+    """A lane of configs/lanes moved onto a project in tmp_path, its [pick] changed
+    by `pick`."""
+    text = (ROOT / "configs" / "lanes" / name).read_text()
+    text, count = re.subn(r'^project = ".*"$', f'project = "{project}"', text, count=1,
+                          flags=re.MULTILINE)
+    assert count == 1
+    for key, value in pick.items():
+        text, count = re.subn(rf"^{key} = .*$", f"{key} = {json.dumps(value)}", text, count=1,
+                              flags=re.MULTILINE)
+        assert count == 1, key
+    path = project.parent / name
+    path.write_text(text)
+    cfg = tomllib.loads(text)
+    return path, cfg, submit_lanes.plan(cfg, path)
+
+
+def _running(id: str, name: str) -> list[dict]:
+    return [{"id": id, "name": name, "state": "RUNNING"}]
+
+
+def _steps(cfg: dict, project: Path, start: str, until: str) -> submit_lanes.Footprint | None:
+    return submit_lanes.footprint(cfg, str(project), cfg["run"]["series"], [(start, until)])
+
+
+def test_a_lane_in_another_lanes_tomograms_runs_beside_that_lanes_steps_after_them(tmp_path):
+    """gag-bin8-nomask searches gag5-bin8's tomograms without the membrane mask. On
+    22 December 2026 it waited for gag5-bin8's gpu stage, segmentation to
+    extraction, although that stage writes nothing it reads: it writes under
+    bin8-nomask, and reads only the tomograms under bin8, made the stage before."""
+    project = tmp_path / "project"
+    project.mkdir()
+    base, base_cfg, base_plan = _hiv_lane("gag5-bin8.toml", project)
+    other, other_cfg, other_plan = _hiv_lane("gag-bin8-nomask.toml", project)
+    (project / submit_lanes.JOURNAL).write_text("".join(json.dumps(row) + "\n" for row in [
+        *_journaled(base, base_cfg, "gpu", "segment-tomogram", "extract-particles", "9001"),
+        *_journaled(base, base_cfg, "tomogram", "reconstruct-tomogram",
+                    "reconstruct-tomogram", "9002"),
+        *_journaled(base, base_cfg, "cpu", "align-tilt-series", "correct-ctf", "9003"),
+        *_journaled(other, other_cfg, "gpu", "prepare-template", "extract-particles", "9004"),
+    ]))
+    theirs = _steps(other_cfg, project, "prepare-template", "extract-particles")
+    gpu = _steps(base_cfg, project, "segment-tomogram", "extract-particles")
+    assert theirs is not None and gpu is not None
+    assert (theirs.writes, theirs.borrowed, theirs.membranes) == ({"bin8-nomask"}, "bin8", False)
+
+    beside: list[str] = []
+    assert submit_lanes.busy(other_cfg, other_plan, _running("9001", "project-gpu"),
+                             root=tmp_path, footprint=theirs, beside=beside) == []
+    assert beside == [
+        "job 9001 (project-gpu, running): it writes only under bin8, this lane only under "
+        "bin8-nomask, and neither changes the tomograms or membranes the other reads"
+    ]
+    # The other way round: gag5-bin8's gpu stage beside the search without the mask.
+    assert submit_lanes.busy(base_cfg, base_plan, _running("9004", "project-gpu"),
+                             root=tmp_path, footprint=gpu) == []
+
+    # It waits for the stage that makes the tomograms, and for one that makes what they
+    # are made from, which every lane of the project shares.
+    (tomogram,) = submit_lanes.busy(other_cfg, other_plan, _running("9002", "project-tomogram"),
+                                    root=tmp_path, footprint=theirs)
+    assert "two jobs on one series write the same files" in tomogram
+    assert submit_lanes.busy(other_cfg, other_plan, _running("9003", "project-cpu"),
+                             root=tmp_path, footprint=theirs)
+    assert _steps(base_cfg, project, "align-tilt-series", "correct-ctf") is None
+    # So does gag5-bin8 when it would make the tomograms again under the search.
+    tomograms = _steps(base_cfg, project, "reconstruct-tomogram", "extract-particles")
+    assert submit_lanes.busy(base_cfg, base_plan, _running("9004", "project-gpu"),
+                             root=tmp_path, footprint=tomograms)
+    # A job whose config has changed since it was submitted is not known: its job reads
+    # the file when it starts.
+    base.write_text(base.read_text() + "\n# changed after it was submitted\n")
+    assert submit_lanes.busy(other_cfg, other_plan, _running("9001", "project-gpu"),
+                             root=tmp_path, footprint=theirs)
+    # Without a footprint, as for a submission that runs the MRA too, it waits.
+    base.write_text(base.read_text().removesuffix("\n# changed after it was submitted\n"))
+    assert submit_lanes.busy(other_cfg, other_plan, _running("9001", "project-gpu"),
+                             root=tmp_path, footprint=theirs) == []
+    assert submit_lanes.busy(other_cfg, other_plan, _running("9001", "project-gpu"),
+                             root=tmp_path)
+
+
+def test_a_search_kept_to_the_other_lanes_membranes_waits_for_their_segmentation(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _, base_cfg, _ = _hiv_lane("gag5-bin8.toml", project)
+    _, masked_cfg, _ = _hiv_lane("gag-bin8-nomask.toml", project, use_segmentation_mask=True)
+    masked = _steps(masked_cfg, project, "prepare-template", "extract-particles")
+    assert masked is not None and masked.membranes
+    gpu = _steps(base_cfg, project, "segment-tomogram", "extract-particles")
+    after = _steps(base_cfg, project, "prepare-template", "extract-particles")
+    assert gpu is not None and after is not None
+    assert not submit_lanes.apart(masked, gpu) and not submit_lanes.apart(gpu, masked)
+    assert submit_lanes.apart(masked, after) and submit_lanes.apart(after, masked)
+    # Its extraction alone reads no membranes.
+    extraction = _steps(masked_cfg, project, "extract-particles", "extract-particles")
+    assert extraction is not None and not extraction.membranes
+    assert submit_lanes.apart(extraction, gpu)
+
+
+def test_jobs_under_one_label_or_reading_each_others_never_run_side_by_side(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _, base_cfg, _ = _hiv_lane("gag5-bin8.toml", project)
+    _, other_cfg, _ = _hiv_lane("gag-bin8-nomask.toml", project)
+    gpu = _steps(base_cfg, project, "segment-tomogram", "extract-particles")
+    search = _steps(other_cfg, project, "prepare-template", "extract-particles")
+    extraction = _steps(other_cfg, project, "extract-particles", "extract-particles")
+    assert gpu is not None and search is not None and extraction is not None
+    # The same lane twice, or two parts of one lane's chain.
+    assert not submit_lanes.apart(gpu, gpu)
+    assert not submit_lanes.apart(search, extraction)
+    # Two lanes picking in the same tomograms, each under its own label.
+    third = copy.deepcopy(other_cfg)
+    third["lane"]["variant"] = "bin8-third"
+    beside = _steps(third, project, "prepare-template", "extract-particles")
+    assert beside is not None and submit_lanes.apart(search, beside)
+    # A lane reading a label the other writes, not through the tomograms.
+    reader = dataclasses.replace(search, labels=search.labels | {"bin8"}, borrowed=None)
+    assert not submit_lanes.apart(reader, gpu) and not submit_lanes.apart(gpu, reader)
+
+
+def test_a_step_it_does_not_know_between_the_tomograms_and_the_template_is_waited_for():
+    """A step after reconstruct-tomogram that is neither the segmentation nor one of
+    the lane's own from prepare-template on may change the tomogram (a denoiser, say):
+    not to guess, the lane picking in it waits."""
+    def lane(chain: tuple[str, ...], ran: tuple[int, ...]) -> submit_lanes.Footprint:
+        return submit_lanes.Footprint(writes=frozenset({"bin8"}), labels=frozenset({"bin8"}),
+                                      chain=chain, ran=ran, borrowed=None, membranes=False)
+    search = submit_lanes.Footprint(
+        writes=frozenset({"bin8-nomask"}), labels=frozenset({"bin8-nomask"}),
+        chain=("prepare-template", "pick-particles"), ran=(0, 1), borrowed="bin8",
+        membranes=False)
+    chain = ("reconstruct-tomogram", "denoise-tomogram", "segment-tomogram",
+             "prepare-template", "pick-particles")
+    assert not submit_lanes.apart(search, lane(chain, (1,)))
+    assert not submit_lanes.apart(search, lane(chain, (0,)))
+    assert submit_lanes.apart(search, lane(chain, (2, 3, 4)))
+    # A chain without the template, or without the tomograms, says nothing to go by.
+    assert not submit_lanes.apart(
+        search, lane(("reconstruct-tomogram", "segment-tomogram", "pick-particles"), (2,)))
+    assert not submit_lanes.apart(search, lane(("segment-tomogram", "prepare-template"), (1,)))
+
+
+def _tomograms(project: Path, label: str, series: list[str]) -> None:
+    """A registry holding a full tomogram under `label` for each series."""
+    from tomobear.artifacts import ArtifactRegistry
+    from tomobear.models import Artifact, ArtifactKind, Provenance
+
+    registry = ArtifactRegistry.empty()
+    for one in series:
+        registry.add(Artifact(
+            id=f"{one}:tomogram:x:{label}", variant=label, kind=ArtifactKind("tomogram"),
+            path=project / f"{one}-tomogram-{label}", provenance=Provenance.DERIVED,
+            parameters={"tilt_series_id": one, "tomogram_branch": "full"}))
+    registry.write(project / "artifacts.json")
+
+
+def test_the_dry_run_of_a_lane_in_another_lanes_tomograms_does_not_wait_for_its_picking(
+    lane, capsys, monkeypatch
+):
+    project = lane.parent / "project"
+    base, base_cfg, _ = _hiv_lane("gag5-bin8.toml", project)
+    other, other_cfg, _ = _hiv_lane("gag-bin8-nomask.toml", project)
+    (project / "emdb-cache" / "emd_2638.map").write_bytes(b"")
+    _tomograms(project, "bin8", other_cfg["run"]["series"])
+    (project / submit_lanes.JOURNAL).write_text("".join(json.dumps(row) + "\n" for row in [
+        *_journaled(base, base_cfg, "gpu", "segment-tomogram", "extract-particles", "9001"),
+        *_journaled(base, base_cfg, "tomogram", "reconstruct-tomogram",
+                    "reconstruct-tomogram", "9002"),
+    ]))
+
+    monkeypatch.setenv("SQUEUE_LINES", "9001|project-gpu|RUNNING")
+    code, out, err = _run(capsys, other, "--dry-run")
+    assert code == 0 and "would refuse" not in err
+    assert ("  not waiting for these jobs, which neither read what it writes nor write what it "
+            "reads:\n    job 9001 (project-gpu, running): it writes only under bin8, this lane "
+            "only under bin8-nomask") in out
+
+    monkeypatch.setenv("SQUEUE_LINES", "9002|project-tomogram|PENDING")
+    code, out, err = _run(capsys, other, "--dry-run")
+    assert (f"would refuse: {other}: job 9002 (project-tomogram, pending) works on TS_01, "
+            "TS_03, TS_43, TS_45, TS_54, which this lane would run too") in err
+    assert "not waiting for" not in out
+
+
+def test_a_lane_in_a_branchs_tomograms_waits_for_the_branchs_own_alignment(tmp_path):
+    """The tomograms of a branch from its own alignment are made from steps under
+    another label, its alignment_variant: a job re-running those changes them too."""
+    project = tmp_path / "project"
+    project.mkdir()
+    _, branch_cfg, _ = _course_lane("ryr1-tutorial-stockholm-161-aretomo.toml", project)
+    _, other_cfg, _ = _hiv_lane("gag-bin8-nomask.toml", project)
+    other_cfg["lane"]["tomogram_variant"] = "bin8-aretomo"
+    other_cfg["run"]["series"] = ["161"]
+    search = submit_lanes.footprint(other_cfg, str(project), ["161"],
+                                    [("prepare-template", "extract-particles")])
+    alignment = submit_lanes.footprint(branch_cfg, str(project), ["161"],
+                                       [("fine-align-tilt-series", "estimate-ctf")])
+    assert search is not None and alignment is not None
+    # Nothing under the tomograms' own label, yet they are made from it.
+    assert alignment.writes == {"aretomo"} and search.reads == {"bin8-nomask", "bin8-aretomo"}
+    assert not submit_lanes.apart(search, alignment)
+    assert not submit_lanes.apart(alignment, search)
+    after = submit_lanes.footprint(branch_cfg, str(project), ["161"],
+                                   [("prepare-template", "extract-particles")])
+    assert after is not None and submit_lanes.apart(search, after)
 
 
 def test_a_membrane_filter_s_label_is_one_the_particles_descend_from():
@@ -1085,7 +1297,24 @@ def test_an_emdb_id_that_is_no_accession_is_refused_by_name(lane, capsys):
     lane.write_text(text)
     code, _, err = _run(capsys, lane, "--dry-run")
     assert code == 0
-    assert "[template] emdb_id: unrecognized EMDB accession 'EMD-ribosome'" in err
+    assert ("[template] emdb_id: unrecognized EMDB accession 'EMD-ribosome'; expected forms "
+            "like '2638' or 'EMD-2638'") in err
+
+
+@pytest.mark.parametrize("emdb_id", ["2638", "EMD-2638", "emd_2638", "EMD2638", " EMD-16721 ",
+                                     "EMD-123", "EMD-123456", "EMD-ribosome", "EMDB-2638", ""])
+def test_the_dry_run_reads_an_accession_as_prepare_template_does(emdb_id):
+    """The dry run keeps its own copy of the pattern, to run without tomobear on the
+    path; it has to agree with the one prepare-template uses."""
+    from tomobear.emdb import normalize_emdb_id
+
+    match = submit_lanes.EMDB_ACCESSION.match(emdb_id.strip())
+    try:
+        expected = normalize_emdb_id(emdb_id)
+    except ValueError:
+        expected = None
+    assert (match.group(1) if match else None) == expected
+
 
 def test_a_dry_run_that_would_refuse_makes_no_new_project_folder(lane, monkeypatch, capsys):
     config = _ryr1_lane(lane, monkeypatch, lane.parent / "no-gain.mrc")

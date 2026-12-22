@@ -53,6 +53,11 @@ submission. squeue lists the jobs. The journal says which series each of them
 works on, or else the job's log does, once the job runs. A job named like the
 project's own jobs that neither accounts for may be on any of its series. Only
 the user's own jobs are asked about, since a project lives in its user's clone.
+Two jobs of steps that are `apart` may share series: a lane picking in another
+lane's tomograms ([lane] tomogram_variant) beside that lane's steps from its
+tomograms on, either way round. Each writes under its own label, and neither
+changes the tomograms (or, for a search kept to them, the membranes) the other
+reads. The dry run lists such a job under "not waiting for these jobs".
 
 Slurm itself is asked about every stage before anything is submitted, with
 `sbatch --test-only` and the stage's own options: the partition, the reservation,
@@ -628,6 +633,12 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
     return found
 
 
+EMDB_ACCESSION = re.compile(r"^(?:emd[-_]?)?(\d{4,5})$", re.IGNORECASE)
+"""tomobear.emdb's accession pattern, kept here so that a dry run needs no tomobear
+on the path, as the assistant's evaluation cases run it (tests/test_run_cases.py
+failed on the import on 22 December 2026); a test holds the two to each other."""
+
+
 def emdb_cache_problems(cfg: dict[str, Any], lane: Plan, steps: set[str]) -> list[str]:
     """The EMDB map prepare-template would download in the job, not yet in the
     project's cache.
@@ -644,12 +655,11 @@ def emdb_cache_problems(cfg: dict[str, Any], lane: Plan, steps: set[str]) -> lis
     emdb_id = cfg.get("template", {}).get("emdb_id")
     if "prepare-template" not in steps or not isinstance(emdb_id, str):
         return []
-    from tomobear.emdb import normalize_emdb_id
-
-    try:
-        number = normalize_emdb_id(emdb_id)
-    except ValueError as exc:
-        return [f"[template] emdb_id: {exc}"]
+    match = EMDB_ACCESSION.match(emdb_id.strip())
+    if match is None:
+        return [f"[template] emdb_id: unrecognized EMDB accession {emdb_id!r}; expected "
+                "forms like '2638' or 'EMD-2638'"]
+    number = match.group(1)
     cache = Path(lane.project) / "emdb-cache"
     if (ROOT / cache / f"emd_{number}.map").is_file():
         return []
@@ -1599,6 +1609,125 @@ def _labels_apart(
     return labels_written(cfg, project, series, slices)
 
 
+@dataclass(frozen=True)
+class Footprint:
+    """What a job of a lane's steps writes and reads, for `apart`: whether it may run
+    beside another such job on the same series."""
+
+    writes: frozenset[str]  # the labels the steps it runs write under
+    labels: frozenset[str]  # every label its lane's chain carries
+    chain: tuple[str, ...]  # its lane's steps, by name, in order
+    ran: tuple[int, ...]  # where in `chain` the steps it runs are
+    borrowed: str | None  # [lane] tomogram_variant: the tomograms it picks in
+    membranes: bool  # whether a step it runs reads those tomograms' membranes
+
+    @property
+    def reads(self) -> frozenset[str]:
+        """Every label it may read under: its chain's, and the tomograms' it picks in."""
+        return self.labels | ({self.borrowed} if self.borrowed is not None else frozenset())
+
+
+def footprint(
+    cfg: dict[str, Any], project: str, series: Sequence[str], slices: Sequence[tuple[str, str]]
+) -> Footprint | None:
+    """The Footprint of the steps of these (from, until) slices of a lane's chain.
+    None, as for labels_written, when one of them is a step every lane of the project
+    shares, when a slice runs the MRA, or when the config cannot say."""
+    steps = _chain(cfg, project, series)
+    if steps is None or not slices:
+        return None
+    chain = tuple(name for name, _ in steps)
+    ran: list[int] = []
+    for start, end in slices:
+        if run_series.MRA_STEP in (start, end) or start not in chain or end not in chain:
+            return None
+        ran += range(chain.index(start), chain.index(end) + 1)
+    if not ran:
+        return None
+    written = [run_series.step_label(steps[at][1]) for at in ran]
+    if any(label is None for label in written):
+        return None
+    lane = cfg.get("lane") or {}
+    borrowed = (
+        lane["tomogram_variant"]
+        if run_series.borrows_tomograms(cfg, lane.get("input")) else None
+    )
+    return Footprint(
+        writes=frozenset(label for label in written if label is not None),
+        labels=frozenset(
+            label for _, command in steps if (label := run_series.step_label(command))
+        ),
+        chain=chain,
+        ran=tuple(ran),
+        borrowed=borrowed,
+        # pick-particles kept to the membranes, or filter-picks against them: both read
+        # the membranes of the tomogram, which a lane picking in another's are that
+        # lane's.
+        membranes=borrowed is not None and any(
+            "--use-segmentation-mask" in steps[at][1] or chain[at] == "filter-picks"
+            for at in ran
+        ),
+    )
+
+
+def _changes_tomograms(chain: Sequence[str], at: int, membranes: bool) -> bool:
+    """Whether the step at `at` of a lane's chain may write what a lane picking in its
+    tomograms reads: the tomogram and everything it was made from, every step up to
+    reconstruct-tomogram; its membranes, segment-tomogram, when that lane reads them;
+    and, not to guess, any other step before prepare-template. The template, the picks
+    and the particles from prepare-template on are the lane's own, which a lane picking
+    in its tomograms makes for itself."""
+    if "reconstruct-tomogram" not in chain or at <= chain.index("reconstruct-tomogram"):
+        return True
+    if chain[at] == "segment-tomogram":
+        return membranes
+    return "prepare-template" not in chain or at < chain.index("prepare-template")
+
+
+def _reads_nothing_written(reader: Footprint, writer: Footprint) -> bool:
+    """Whether the writer's steps leave alone everything the reader's lane reads."""
+    others = reader.reads
+    if reader.borrowed is not None and reader.borrowed in writer.labels:
+        # The writer is the lane whose tomograms the reader picks in. Its own label is
+        # read only through the tomograms (and their membranes): any of its steps that
+        # may change them, under whatever label, stops the reader.
+        if any(_changes_tomograms(writer.chain, at, reader.membranes) for at in writer.ran):
+            return False
+        others = others - {reader.borrowed}
+    return others.isdisjoint(writer.writes)
+
+
+def apart(one: Footprint, other: Footprint) -> bool:
+    """Whether two jobs of steps may run on the same series at once: neither writes
+    under a label the other writes under, nor anything the other reads. The case it
+    lets by is a lane picking in another lane's tomograms ([lane] tomogram_variant)
+    beside that lane's steps from its tomograms on (gag-bin8-nomask beside gag5-bin8's
+    gpu stage, Munich, 22 December 2026). Each writes under its own label, and the
+    registry merges what they commit under a lock that holds across nodes, refusing
+    a commit whose entries changed under it (tomobear.artifacts)."""
+    return (
+        one.writes.isdisjoint(other.writes)
+        and _reads_nothing_written(one, other)
+        and _reads_nothing_written(other, one)
+    )
+
+
+def _job_footprint(entry: dict[str, Any], stage: str, root: Path) -> Footprint | None:
+    """For a job of steps in this project's journal, its Footprint; None when the
+    journal cannot say, or its config has changed since, which its job reads when
+    it starts."""
+    plan = entry.get("plan") or {}
+    cfg = _submitted_config(entry, root, pinned=False)
+    project, series = plan.get("project"), plan.get("series") or []
+    if cfg is None or not isinstance(project, str):
+        return None
+    slices = [(one.get("from"), one.get("until")) for one in plan.get("stages") or []
+              if isinstance(one, dict) and one.get("name") == stage]
+    if len(slices) != 1 or not all(isinstance(end, str) for end in slices[0]):
+        return None
+    return footprint(cfg, project, series, slices)
+
+
 def _another_clone(job: dict[str, str], root: Path) -> bool:
     """Whether Slurm says the job was submitted from a folder other than this
     clone. A lane's job and an MRA job are submitted from their clone's root, and
@@ -1646,6 +1775,7 @@ def busy(
     cfg: dict[str, Any], lane: Plan, jobs: list[dict[str, str]], root: Path = ROOT,
     submitting: str = "this lane", reading: str | None = None,
     writes: frozenset[str] | None = None, beside: list[str] | None = None,
+    footprint: Footprint | None = None,
 ) -> list[str]:
     """Problems: jobs of this project, still queued or running, on series this
     lane (or a recipe, scripts/submit_recipe.py) would run.
@@ -1663,6 +1793,11 @@ def busy(
 
     A job of a submission the journal names in APART (an export's RELION run) is no
     problem for anything: it touches no series' files.
+
+    `footprint` is that of the steps a submission runs (footprint). A job of steps
+    whose own Footprint is `apart` from it is no problem for them: a lane picking in
+    another lane's tomograms beside that lane's steps from its tomograms on, either
+    way round. `beside` gets a line for it too.
     """
 
     series = lane.series
@@ -1705,6 +1840,16 @@ def busy(
                         f"{what}: it writes only under {', '.join(sorted(written))}, and "
                         f"the particles {submitting} reads carry or descend from "
                         f"{', '.join(sorted(lineage))}"
+                    )
+                continue
+        if submitted is not None and their_run is None and footprint is not None:
+            other = _job_footprint(*submitted, root)
+            if other is not None and apart(footprint, other):
+                if beside is not None:
+                    beside.append(
+                        f"{what}: it writes only under {', '.join(sorted(other.writes))}, "
+                        f"{submitting} only under {', '.join(sorted(footprint.writes))}, and "
+                        "neither changes the tomograms or membranes the other reads"
                     )
                 continue
         if theirs is None:
@@ -1758,11 +1903,12 @@ def queue_problems(
     reading: list[str | None] | None = None,
     writes: list[frozenset[str] | None] | None = None,
     beside: list[list[str]] | None = None,
+    footprints: list[Footprint | None] | None = None,
 ) -> list[list[str]]:
     """Per lane, the jobs already queued or running on its series, as problems.
     `reading` holds, per lane, the MRA run of a submission that only runs the MRA;
-    `writes`, the labels its steps write under, and `beside` gets, per lane, the
-    jobs these let by (busy)."""
+    `writes`, the labels its steps write under; `footprints`, what its steps write
+    and read; and `beside` gets, per lane, the jobs these let by (busy)."""
     try:
         jobs = queued_jobs()
     except subprocess.CalledProcessError as error:
@@ -1777,10 +1923,12 @@ def queue_problems(
     reading = reading or [None] * len(targets)
     writes = writes or [None] * len(targets)
     beside = beside if beside is not None else [[] for _ in targets]
+    footprints = footprints or [None] * len(targets)
     return [
         busy(cfg, lane, jobs or [], submitting=submitting, reading=run, writes=labels,
-             beside=notes)
-        for (cfg, lane), run, labels, notes in zip(targets, reading, writes, beside, strict=True)
+             beside=notes, footprint=steps)
+        for (cfg, lane), run, labels, notes, steps in zip(
+            targets, reading, writes, beside, footprints, strict=True)
     ]
 
 
@@ -2049,8 +2197,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         for one in lanes
     ]
+    # Nor need such steps wait for a job of steps they are apart from: a lane picking in
+    # another lane's tomograms beside that lane's steps from its tomograms on (busy).
+    footprints = [
+        None if mra_alone(one.stages) else footprint(
+            one.cfg, one.lane.project, one.lane.series or project_series(one.lane.project),
+            [(stage.start, stage.end) for stage in one.stages],
+        )
+        for one in lanes
+    ]
     taken_by = queue_problems(targets, reading=reading, writes=writes,
-                              beside=[one.beside for one in lanes])
+                              beside=[one.beside for one in lanes], footprints=footprints)
     for one, taken in zip(lanes, taken_by, strict=True):
         one.problems += taken
 

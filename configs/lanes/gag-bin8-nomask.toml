@@ -15,10 +15,13 @@
 # volumes give a larger count without a re-match
 # (scripts/reextract_candidates.py --number-of-particles).
 #
-# Run it after gag5-bin8 has made its tomograms and membranes: this lane reads the
-# tomograms under gag5-bin8's label ([lane] tomogram_variant), its chain begins at
+# Run it after gag5-bin8 has made its tomograms: this lane reads the tomograms
+# under gag5-bin8's label ([lane] tomogram_variant), its chain begins at
 # prepare-template, and nothing before picking runs again. Its outputs carry its
-# own label, bin8-nomask; gag5-bin8's picks are not touched.
+# own label, bin8-nomask; gag5-bin8's picks are not touched. It may run while
+# gag5-bin8's gpu stage does, segmentation to extraction: that stage writes only
+# under bin8, and nothing this lane reads (submit_lanes, since 22 December 2026).
+# mask_vlp_caps.py below needs gag5-bin8's membranes, so it waits for both.
 #
 # The reading is scripts/mask_vlp_caps.py, not a pipeline step:
 #   python scripts/mask_vlp_caps.py --project outputs/hiv5 \

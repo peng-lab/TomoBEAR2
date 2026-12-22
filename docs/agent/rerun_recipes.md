@@ -217,6 +217,10 @@ this reads them as they are.
    stage. Dry run, get a yes, submit. The dry run checks the registry for a
    tomogram under the label on every series, and for membranes when asked.
    Nothing is replaced, so no `--overwrite`.
+5. It need not wait for the first lane's steps from its tomograms on: since
+   22 December 2026 a job of those steps is listed under `not waiting for these
+   jobs`, either way round. It still waits for one that makes the tomograms
+   again, or that segments the membranes when `use_segmentation_mask = true`.
 
 Not run on real data yet (pipeline_map, `[lane] tomogram_variant`).
 
