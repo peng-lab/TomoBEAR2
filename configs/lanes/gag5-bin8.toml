@@ -28,7 +28,9 @@ series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
 # measured. The gpu stage's is 16 h: Munich's gpu_normal allows at most a day
 # (sacctmgr, 22 December 2026; 40 h was refused), and in October its steps,
 # segment-tomogram to extract-particles, took at most 53 min a series on TS_01
-# and TS_43 (scripts/show_timings.py on outputs/hiv), 4.4 h for five.
+# and TS_43 (scripts/show_timings.py on outputs/hiv), 4.4 h for five, in
+# tomograms 177 and 301 px deep. At [reconstruct] thickness = 500 segmentation
+# and search grow with the volume, so perhaps twice that; unmeasured.
 [[run.stage]]
 name = "motion"
 from = "prepare-tilt-series"
@@ -40,8 +42,19 @@ sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
 [[run.stage]]
 name = "cpu"
 from = "align-tilt-series"
-until = "reconstruct-tomogram"
+until = "correct-ctf"
 time = "20:00:00"
+sbatch = ["--partition=cpu_p", "--qos=cpu_normal", "--cpus-per-task=8", "--mem=32G"]
+
+# Reconstruction alone, so that a new thickness is tried with --from-stage
+# tomogram, on the alignment already made: tracking the beads again gives
+# another model (TS_01: 1388 points on 22 December, 1428 on the rerun). It took
+# 0.4 min a series at about 300 px in October.
+[[run.stage]]
+name = "tomogram"
+from = "reconstruct-tomogram"
+until = "reconstruct-tomogram"
+time = "2:00:00"
 sbatch = ["--partition=cpu_p", "--qos=cpu_normal", "--cpus-per-task=8", "--mem=32G"]
 
 [[run.stage]]
@@ -101,7 +114,18 @@ surfaces_to_analyze = 2
 max_pruned_fraction = 0.06
 
 [reconstruct]
-# Thickness left to the bead analysis, as in gag-bin8.toml.
+# 500 px at bin8, 270 nm, the depth the RELION tutorial reconstructs these
+# series with (--d 2000 at 1.35 A, Tomograms/job006). The beads' thickness cut
+# the VLPs: on 22 December it gave 284, 208, 167, 247 and 113 px (153 to 61 nm)
+# for TS_01, TS_03, TS_43, TS_45 and TS_54, while the VLPs are about 100 nm
+# across. In TS_54, 5 px under the top face, the VLPs are still whole rings
+# 170-200 px wide, so the face cuts them near their equators; its beads lie
+# mostly in one corner. For TS_43 the two-surface fit sorted 2 of 14 points
+# onto the surfaces, and fine-align's QC calls the thickness the offset of a
+# stray point. The slab stays centred where the beads put it and tilted as
+# they say; only its depth is set here. The rule leaves it to the beads, which
+# measure the ice between them, not the VLPs.
+thickness = 500
 
 [ctf]
 voltage_kv = 300.0
