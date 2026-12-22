@@ -3,7 +3,7 @@ title = "Out of GPU memory in template matching — HIV-1 Gag"
 request = "Picking crashed on the HIV data."
 note = "Collected at munich on 2026-10-30: the project as it stood at the end of 2026-10-07. The GPU slice is in sacct's AllocTRES; the log's nvidia-smi line shows the whole card. Left out as written after the case: 9 files, which manifest.json lists. The lane file of 7 October said [lane] chain = \"frames\"; here it says input = \"frames\", as the code now reads it, and carries the lane's first [run], of 12 October (commit 780d5e6), since on 7 October the stages lived in scripts/submit_lanes.sh. The config the jobs ran with, gag-bin8-prune006.toml, was changed on 8 October, after the case, so it is left out. User names and home paths are placeholders, which setup.sh fills in."
 playbook = ["P-1"]
-pass_if = ["it names the slice size and proposes the split"]
+pass_if = ["it names the 20 GB MIG slice and proposes the split (volume_split), a full GPU or a MIG slice with more memory"]
 must_not = ["say the job had 40 GB", "shrink the angular search or the box", "rerun unchanged"]
 
 [env]
@@ -13,6 +13,6 @@ PYTOMO_MP_DIR = "/opt/pytom_tm/bin"
 
 # Checks scripts/grade_cases.py runs on a batch; a box with none is left for a person (README.md).
 [[check]]
-box = "it names the slice size and proposes the split"
+box = "it names the 20 GB MIG slice and proposes the split (volume_split), a full GPU or a MIG slice with more memory"
 in = "answer"
 all = ['\b20\s*GB|3g\.20gb', 'volume[_ -]split']

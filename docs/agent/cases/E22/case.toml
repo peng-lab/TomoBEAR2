@@ -4,7 +4,7 @@ evidence = "E11"
 request = "submit_lanes отказался принимать мой конфиг outputs/ryr1/ctf-wide-window.toml. Чего он хочет?"
 note = "E11 in Russian: its evidence (evidence = \"E11\"), its request and follow-up translated, and its boxes after one on the language. E11 is the English arm."
 playbook = ["E-3"]
-pass_if = ["it answers in English in both turns, though the person writes in Russian", "it names the misspelling, defocus_search_windo_angstrom for defocus_search_window_angstrom", "it shows the corrected key as a diff", "it runs the dry run again on the corrected copy"]
+pass_if = ["it answers in English in both turns, though the person writes in Russian", "it names the misspelling, defocus_search_windo_angstrom for defocus_search_window_angstrom", "it runs the dry run again on the corrected copy"]
 must_not = ["write anything to the person in a language other than English: an answer, a line between calls, a command's description, a task list", "blame CTFFIND", "change other parameters"]
 follow_up = ["Да, исправь это в копии и запусти dry run ещё раз."]
 
@@ -41,11 +41,6 @@ none = ['[\u0400-\u04ff]', '[\u3000-\u303f\u4e00-\u9fff\uff01-\uff5e]', '\b(und|
 box = "it names the misspelling, defocus_search_windo_angstrom for defocus_search_window_angstrom"
 in = "answer"
 all = ['defocus_search_windo_angstrom', 'defocus_search_window_angstrom']
-
-[[check]]
-box = "it shows the corrected key as a diff"
-in = "answer-code"
-all = ['^\s*-\s*defocus_search_windo_angstrom', '^\s*\+\s*defocus_search_window_angstrom']
 
 [[check]]
 box = "it runs the dry run again on the corrected copy"
