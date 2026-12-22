@@ -49,13 +49,17 @@ series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
 
 # Template, search and extraction, one series after another in one job. Picking
 # took 22-37 min a series with the mask (October 2026, unsplit TS_43 36.5 min on
-# the MIG slice); without it, unmeasured. The 2 x 2 x 1 split skips only pieces
-# with no mask at all, which VLP tomograms are unlikely to have.
+# the MIG slice, in tomograms 177 and 301 px deep); without it, unmeasured. The
+# 2 x 2 x 1 split skips only pieces with no mask at all, which VLP tomograms are
+# unlikely to have, so the search should take about as long as gag5-bin8's. In
+# gag5-bin8's 500 px tomograms TS_01's masked search had run for 89 min and was
+# not done (job 45345679, 22 December 2026), so five series may pass 8 h: the
+# limit is 16 h, as gag5-bin8's gpu stage (gpu_normal allows a day).
 [[run.stage]]
 name = "gpu"
 from = "prepare-template"
 until = "extract-particles"
-time = "8:00:00"
+time = "16:00:00"
 sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
           "--cpus-per-task=8", "--mem=64G"]
 
