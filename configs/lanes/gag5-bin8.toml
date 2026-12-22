@@ -89,6 +89,16 @@ raw_pixel_spacing_angstrom = 0.675
 robust_fitting = true
 auto_prune_outliers = true
 surfaces_to_analyze = 2
+# The rule leaves this unset with beads, and the default, 0.02, stopped TS_01
+# (job 45336237, 22 December 2026): 63 of 1388 points above 5 px. Of the 41
+# largest residuals its initial tiltalign log lists, 40 lie on two beads the
+# tracker followed off course, which the robust fit had mostly weighted 0:
+# contour 18 over the whole series (about -20 px at the first views, +24 px at
+# the late ones) and contour 36 over views 24-36. The limit counts
+# points, and one bead lost over 41 views is about 3% of TS_01's. In October
+# TS_01 needed the same (gag-bin8-prune006.toml, 49 of 1485 pruned, residual
+# 0.27 nm after). 0.06 lets about two such beads go.
+max_pruned_fraction = 0.06
 
 [reconstruct]
 # Thickness left to the bead analysis, as in gag-bin8.toml.
