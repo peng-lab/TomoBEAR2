@@ -23,10 +23,12 @@ variant = "bin8"
 project = "outputs/hiv5"
 series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
 
-# gag-bin8's stages, each one job over the five series in turn. Its limits were
-# set for two series; these are 2.5 times them, not measured times. Picking took
-# 22-37 min a series in October; scripts/show_timings.py on outputs/hiv gives the
-# rest.
+# gag-bin8's stages, each one job over the five series in turn. The motion and
+# cpu limits are 2.5 times gag-bin8's, which were set for two series, not
+# measured. The gpu stage's is 16 h: Munich's gpu_normal allows at most a day
+# (sacctmgr, 22 December 2026; 40 h was refused), and in October its steps,
+# segment-tomogram to extract-particles, took at most 53 min a series on TS_01
+# and TS_43 (scripts/show_timings.py on outputs/hiv), 4.4 h for five.
 [[run.stage]]
 name = "motion"
 from = "prepare-tilt-series"
@@ -46,7 +48,7 @@ sbatch = ["--partition=cpu_p", "--qos=cpu_normal", "--cpus-per-task=8", "--mem=3
 name = "gpu"
 from = "segment-tomogram"
 until = "extract-particles"
-time = "40:00:00"
+time = "16:00:00"
 sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
           "--cpus-per-task=8", "--mem=64G"]
 
