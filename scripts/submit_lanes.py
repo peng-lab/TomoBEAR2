@@ -95,7 +95,9 @@ read from the movie file names). A lane naming series that an existing project
 has no manifests for is refused, with the `tomobear init ... --add-series` that
 adds them and keeps the project's registry; adding series is left to the person,
 and is not done here. Not done here either: downloading data and caching EMDB
-maps — see the README.
+maps — see the README. A submission that runs prepare-template with a [template]
+emdb_id whose map is not yet in the project's emdb-cache is refused, with the
+command that fetches it on the submit node.
 
 Disposable, like scripts/run_series.py.
 """
@@ -580,6 +582,7 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
         path = os.path.expandvars(gain)
         if "$" not in path and not (ROOT / path).is_file():
             found.append(f"[motion] gain_reference: no file {ROOT / path}")
+    found += emdb_cache_problems(cfg, lane, steps)
     if cfg.get("fine_align", {}).get("backend") == "aretomo":
         # AreTomo2 runs only on a GPU; a CPU node fails it after the queue wait.
         for stage in stages:
@@ -623,6 +626,40 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
             f"add them to it, keeping what it holds, with: {shlex.join(add)}"
         )
     return found
+
+
+def emdb_cache_problems(cfg: dict[str, Any], lane: Plan, steps: set[str]) -> list[str]:
+    """The EMDB map prepare-template would download in the job, not yet in the
+    project's cache.
+
+    prepare-template keeps the map in <project>/emdb-cache and downloads it only
+    when it is not there, once, without a retry. In job 45340537 (Munich,
+    22 December 2026) EBI refused the connection after the queue wait and the
+    segmentation before it. Its file server refused connections now and then that
+    afternoon, from the submit node and from a laptop too, and a compute node may
+    have no way out at all. Fetched on the submit node, a refusal is seen at once
+    and tried again by hand, and the job reads the map from the cache.
+    """
+
+    emdb_id = cfg.get("template", {}).get("emdb_id")
+    if "prepare-template" not in steps or not isinstance(emdb_id, str):
+        return []
+    from tomobear.emdb import normalize_emdb_id
+
+    try:
+        number = normalize_emdb_id(emdb_id)
+    except ValueError as exc:
+        return [f"[template] emdb_id: {exc}"]
+    cache = Path(lane.project) / "emdb-cache"
+    if (ROOT / cache / f"emd_{number}.map").is_file():
+        return []
+    fetch = ["python3", "scripts/show_emdb.py", "measure", emdb_id, "--cache", str(cache)]
+    return [
+        f"[template] emdb_id = {json.dumps(emdb_id)}: no map at {cache}/emd_{number}.map, "
+        "so prepare-template would download it in the job, which fails if EBI refuses "
+        f"or the node has no way out; fetch it here first, again if EBI refuses: "
+        f"{shlex.join(fetch)}"
+    ]
 
 
 def init_data_problems(cfg: dict[str, Any]) -> list[str]:

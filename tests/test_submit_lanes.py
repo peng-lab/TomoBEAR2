@@ -87,6 +87,10 @@ def make_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         assert count == 1, f"ribo-bin8.toml has no line {pattern}"
     config = tmp_path / "lane.toml"
     config.write_text(text)
+    # ribo-bin8's template, already fetched, as a submission needs it.
+    cache = tmp_path / "project" / "emdb-cache"
+    cache.mkdir(parents=True)
+    (cache / "emd_16721.map").write_bytes(b"")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -292,7 +296,7 @@ def test_a_refused_stage_is_journaled_with_the_jobs_already_queued(lane, capsys,
 
 def test_overwrite_lists_the_recorded_runs_it_may_replace(lane, capsys):
     project = lane.parent / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)  # make_lane put the EMDB cache in it
     rows = [
         # This lane's own run of a labelled step.
         {"series": "TS_A", "step": "reconstruct-tomogram", "variant": "bin8", "exit_code": 0},
@@ -328,7 +332,7 @@ def test_a_series_that_a_queued_job_of_the_project_works_on_is_refused(lane, cap
 def test_a_jobs_series_come_from_the_journal_then_its_log_then_its_name(lane, tmp_path):
     plan = submit_lanes.plan(tomllib.loads(lane.read_text()), lane)
     project = tmp_path / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)  # make_lane put the EMDB cache in it
     journal = [
         {"event": "submitted", "jobs": {"cpu": "2001"}, "series": ["TS_B"]},
         {"event": "submitted", "jobs": {"cpu": "2002"}, "series": ["TS_C"]},
@@ -367,7 +371,7 @@ def test_an_mra_run_beside_an_mra_job_of_another_run_is_no_problem(lane, tmp_pat
     series' files; a lane that runs steps waits for an MRA job."""
     plan = submit_lanes.plan(tomllib.loads(lane.read_text()), lane)
     project = tmp_path / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)  # make_lane put the EMDB cache in it
     run = "project/mra/bin8-ssn"
     journal = [
         {"event": "submit", "id": "a",
@@ -396,7 +400,7 @@ def test_a_job_of_another_project_or_another_clone_is_not_this_projects(lane, tm
     with the other project folder's name."""
     plan = submit_lanes.plan(tomllib.loads(lane.read_text()), lane)
     project = tmp_path / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)  # make_lane put the EMDB cache in it
     other = tmp_path / "project-2"
     other.mkdir()
     (other / submit_lanes.JOURNAL).write_text("")
@@ -563,7 +567,7 @@ def test_a_membrane_filter_s_label_is_one_the_particles_descend_from():
 
 def test_a_dry_run_names_the_jobs_it_need_not_wait_for(lane, capsys, monkeypatch):
     project = lane.parent / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)  # make_lane put the EMDB cache in it
     text, count = re.subn(r'^variant = "bin8"', 'variant = "bin8-b"\nalignment_variant = "b"',
                           lane.read_text(), count=1, flags=re.MULTILINE)
     assert count == 1
@@ -885,6 +889,10 @@ def _frames_lane(lane: Path, monkeypatch, movies: tuple[str, ...]) -> Path:
     monkeypatch.setattr(submit_lanes, "init_preview", lambda cfg, plan: ([], []))
     config = lane.parent / "frames-lane.toml"
     config.write_text(text)
+    # gag-bin8's template, already fetched, as a submission needs it.
+    cache = lane.parent / "frames-project" / "emdb-cache"
+    cache.mkdir(parents=True)
+    (cache / "emd_2638.map").write_bytes(b"")
     return config
 
 
@@ -1030,6 +1038,54 @@ def test_a_missing_gain_reference_is_refused_where_motion_correction_runs(
     code, _, err = _run(capsys, config, "--dry-run", "--from-stage", "align")
     assert code == 0 and "[motion] gain_reference" not in err
 
+
+def test_a_template_missing_from_the_projects_emdb_cache_is_refused_before_the_queue(
+        lane, capsys):
+    """prepare-template downloads a map missing from <project>/emdb-cache in the job,
+    once, and EBI refused it there after the queue wait (job 45340537)."""
+    cache = lane.parent / "project" / "emdb-cache"
+    (cache / "emd_16721.map").unlink()
+    code, _, err = _run(capsys, lane, "--dry-run")
+    assert code == 0
+    [refusal] = [line for line in err.splitlines() if "[template] emdb_id" in line]
+    assert refusal.startswith(f"would refuse: {lane}: ")
+    assert f"no map at {cache}/emd_16721.map" in refusal
+    assert refusal.endswith(
+        "fetch it here first, again if EBI refuses: "
+        f"python3 scripts/show_emdb.py measure EMD-16721 --cache {cache}")
+    # Nothing is submitted without it.
+    code, _, err = _run(capsys, lane, *REASON)
+    assert code == 1 and "[template] emdb_id" in err
+    assert _overwrite_per_call(lane) == []
+    # A submission that stops before prepare-template needs no map.
+    code, _, err = _run(capsys, lane, "--dry-run", "--until-stage", "cpu")
+    assert code == 0 and "[template] emdb_id" not in err
+    # And once it is there, nothing is said of it.
+    (cache / "emd_16721.map").write_bytes(b"")
+    code, _, err = _run(capsys, lane, "--dry-run")
+    assert code == 0 and "would refuse" not in err
+
+
+def test_a_template_from_a_local_map_needs_no_emdb_cache(lane, capsys):
+    (lane.parent / "project" / "emdb-cache" / "emd_16721.map").unlink()
+    reference = lane.parent / "reference.mrc"
+    reference.write_bytes(b"")
+    text, count = re.subn(r"^emdb_id = .*$", f'source_map = "{reference}"',
+                          lane.read_text(), count=1, flags=re.MULTILINE)
+    assert count == 1
+    lane.write_text(text)
+    code, _, err = _run(capsys, lane, "--dry-run")
+    assert code == 0 and "emdb" not in err
+
+
+def test_an_emdb_id_that_is_no_accession_is_refused_by_name(lane, capsys):
+    text, count = re.subn(r"^emdb_id = .*$", 'emdb_id = "EMD-ribosome"',
+                          lane.read_text(), count=1, flags=re.MULTILINE)
+    assert count == 1
+    lane.write_text(text)
+    code, _, err = _run(capsys, lane, "--dry-run")
+    assert code == 0
+    assert "[template] emdb_id: unrecognized EMDB accession 'EMD-ribosome'" in err
 
 def test_a_dry_run_that_would_refuse_makes_no_new_project_folder(lane, monkeypatch, capsys):
     config = _ryr1_lane(lane, monkeypatch, lane.parent / "no-gain.mrc")

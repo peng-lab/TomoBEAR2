@@ -77,6 +77,9 @@ def lane(tmp_path, monkeypatch):
         assert count == 1, f"ribo-bin8.toml has no line {pattern}"
     config = tmp_path / "lane.toml"
     config.write_text(text)
+    # ribo-bin8's template, already fetched, as a submission needs it.
+    (project / "emdb-cache").mkdir()
+    (project / "emdb-cache" / "emd_16721.map").write_bytes(b"")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
