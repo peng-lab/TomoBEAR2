@@ -181,6 +181,53 @@ def test_artifact_registry_roundtrips_json(tmp_path: Path) -> None:
     assert loaded.get("tomogram").parameters == {"backend": "fake"}
 
 
+def test_a_registry_holding_a_restoration_model_is_read_and_written_back_whole(
+    tmp_path: Path,
+) -> None:
+    """Branch isonet2 registers restoration models in a project's registry; code
+    without the kind refused the whole registry (max, job 4217908). The entry is
+    as train-restoration writes it."""
+
+    path = tmp_path / "artifacts.json"
+    registry = ArtifactRegistry.empty()
+    registry.add(
+        Artifact(
+            id="TS_01:tomogram:full",
+            kind=ArtifactKind.TOMOGRAM,
+            path=Path("outputs/TS_01/TS_01.zarr"),
+            parameters={"tilt_series_id": "TS_01"},
+        )
+    )
+    registry.add(
+        Artifact(
+            id="isonet2_model:trial",
+            kind=ArtifactKind.RESTORATION_MODEL,
+            path=Path("outputs/restoration_models/trial/refine/network.pt"),
+            parent_ids=["TS_01:tomogram:full"],
+            pixel_spacing_angstrom=15.2,
+            parameters={
+                "backend": "isonet2",
+                "tilt_series_ids": ["TS_01"],
+                "model_name": "trial",
+                "cube_size": 96,
+                "mixed_precision": False,
+                "input_tomogram_ids": ["TS_01:tomogram:full"],
+                "half_tomogram_ids": [],
+            },
+            software_versions={"isonet2": "external"},
+            storage_role=StorageRole.CANONICAL,
+        )
+    )
+    registry.write(path)
+    written = path.read_text()
+
+    loaded = ArtifactRegistry.load(path)
+    loaded.write(tmp_path / "again.json")
+
+    assert loaded.get("isonet2_model:trial").kind is ArtifactKind.RESTORATION_MODEL
+    assert (tmp_path / "again.json").read_text() == written
+
+
 def test_artifact_registry_rejects_duplicate_ids(tmp_path: Path) -> None:
     registry = ArtifactRegistry.empty()
     artifact = Artifact(
