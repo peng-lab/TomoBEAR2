@@ -2778,6 +2778,14 @@ def train_restoration(
         str | None,
         typer.Option(help="Take the tomograms carrying this label."),
     ] = None,
+    mirror_wedge: Annotated[
+        bool,
+        typer.Option(
+            help="A control, not a restoration: give IsoNet2 the mirror of each tilt "
+            "range, at training and at prediction, to compare with a run given the "
+            "true range (scripts/isonet2_wedge_fill.py --against)."
+        ),
+    ] = False,
 ) -> None:
     """Train an IsoNet2 network on the tomograms of the given series.
 
@@ -2838,10 +2846,13 @@ def train_restoration(
         model_name=name,
         settings=settings,
         subtomos_per_tomogram=subtomos_per_tomogram or max(1, 3000 // len(inputs)),
+        mirror_wedge=mirror_wedge,
         replace_existing=overwrite,
     )
     artifact_registry.commit(registry)
     typer.echo(f"trained {model.id} on {', '.join(model.tilt_series_ids)}")
+    if mirror_wedge:
+        typer.echo("tilt ranges: MIRRORED, a control for the wedge readout, not a restoration")
     typer.echo(f"network: {model.path}")
     typer.echo(f"method: {settings.method}; mw_weight: {settings.mw_weight:g}")
     typer.echo(f"isCTFflipped: {settings.is_ctf_flipped}; CTF_mode: {settings.ctf_mode}")

@@ -168,6 +168,39 @@ affected. So refine is always given `--mixed_precision`, False only for method
 model records the value. The float32 run's memory and time on an A40 have not
 been measured; cube 64 or 128 keeps float16.
 
+## The wedge readout and its control
+
+`scripts/isonet2_wedge_fill.py` reads a restored tomogram against its input in
+the (kz, kx) plane. It splits the plane by the tilt range and by its mirror
+(regions `both`, `recorded`, `missing`, `neither`) and gives two readings:
+
+- **data:** `recorded` minus `missing` before restoration. It is positive when
+  the tomogram's data lie where the range says, in the volume as IsoNet2 is
+  given it. It needs no IsoNet2 and could come out negative.
+- **fill:** the change on `missing` minus the change on `recorded`.
+
+Each reading is taken on 8 slabs along y and counts only beyond 3 standard
+errors. The slabs share the specimen, so the error is if anything too small.
+It also does not include how much two trainings differ.
+
+A fill alone does not say which side IsoNet2 took for missing. The first trial
+on P6 (2026-12-23, range −46..+35) gave `missing` +0.04 and `recorded` −0.02
+against +0.35 on `neither`. Its data reading on the whole crop was 3.06 (−0.16
+against −3.22).
+
+The control is a run given the mirrored range:
+`train-restoration --mirror-wedge`, or `MIRROR_WEDGE=1` in the trial job.
+Prediction gives the network the mirror too. Such a network is a control, not
+a restoration. The artifacts keep the tomogram's own range and say
+`wedge_mirrored`.
+
+`--against` compares two models slab by slab on the tomograms both restored:
+
+- **true range against mirror:** if IsoNet2 reads the range as written, the
+  true-range run fills `missing` more than the mirrored one does;
+- **two true-range runs:** what training alone changes, the yardstick for the
+  first comparison.
+
 ## Not done
 
 - Extraction and averaging should refuse a `denoised_tomogram`, since a

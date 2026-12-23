@@ -26,6 +26,12 @@
 # 3000 over the number of series), ISONET2_MODULE (envs/isonet/v2.0-cu12.1),
 # OVERWRITE=1 (train, restore and make halves again under the same NAME),
 # METHOD (isonet2), MW_WEIGHT (IsoNet2's -1), CUBE (96), HALVES=1.
+#
+# The wedge control: MIRROR_WEDGE=1 gives IsoNet2 the mirror of each tilt range
+# (train-restoration --mirror-wedge), a network for the readout only. AGAINST
+# names an earlier run on the same series; the readout then compares the two
+# slab by slab: a mirrored run against a true-range one, or two true-range runs
+# for what training alone changes.
 
 # Empty arrays are expanded as ${A[@]+"${A[@]}"}: bash before 4.4 calls a
 # plain "${A[@]}" of an empty array unbound under set -u.
@@ -69,6 +75,13 @@ echo "its python:    $INTERPRETER -> $($INTERPRETER -c 'import sys; print(sys.ex
 $INTERPRETER -c 'import torch; print("its torch:    ", torch.__version__, "cuda", torch.cuda.is_available())'
 nvidia-smi -L
 
+if [[ -n "${AGAINST:-}" ]]; then
+    "$PY" -c 'import sys; from tomobear.artifacts import ArtifactRegistry; ArtifactRegistry.load(sys.argv[1]).get(sys.argv[2])' \
+        "$PROJECT/artifacts.json" "isonet2_model:$AGAINST" \
+        || { echo "AGAINST: no isonet2_model:$AGAINST in $PROJECT/artifacts.json" >&2; exit 1; }
+    [[ "$AGAINST" != "$NAME" ]] || { echo "AGAINST names this run itself" >&2; exit 1; }
+fi
+
 METHOD=${METHOD:-isonet2}
 if [[ "${HALVES:-0}" == 1 ]]; then
     if [[ -n "${IMOD_DIR:-}" ]]; then
@@ -86,6 +99,8 @@ OVERWRITE_ARGS=(); [[ "${OVERWRITE:-0}" == 1 ]] && OVERWRITE_ARGS=(--overwrite)
 TRAIN_ARGS=(--method "$METHOD")
 [[ -n "${MW_WEIGHT:-}" ]] && TRAIN_ARGS+=(--mw-weight "$MW_WEIGHT")
 [[ -n "${CUBE:-}" ]] && TRAIN_ARGS+=(--cube-size "$CUBE")
+[[ "${MIRROR_WEDGE:-0}" == 1 ]] && TRAIN_ARGS+=(--mirror-wedge)
+AGAINST_ARGS=(); [[ -n "${AGAINST:-}" ]] && AGAINST_ARGS=(--against "isonet2_model:$AGAINST")
 
 if [[ "${HALVES:-0}" == 1 ]]; then
     echo "== half tomograms"
@@ -126,3 +141,8 @@ done
 echo "== which side of the wedge was filled"
 "$PY" "$SCRIPTS/isonet2_wedge_fill.py" --registry "$PROJECT/artifacts.json" \
     --model "isonet2_model:$NAME"
+if [[ -n "${AGAINST:-}" ]]; then
+    echo "== against isonet2_model:$AGAINST"
+    "$PY" "$SCRIPTS/isonet2_wedge_fill.py" --registry "$PROJECT/artifacts.json" \
+        --model "isonet2_model:$NAME" ${AGAINST_ARGS[@]+"${AGAINST_ARGS[@]}"}
+fi

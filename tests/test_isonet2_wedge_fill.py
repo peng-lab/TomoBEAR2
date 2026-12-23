@@ -11,8 +11,10 @@ import numpy as np
 import pytest
 import zarr
 
+from tomobear.artifacts import ArtifactRegistry
 from tomobear.backends.isonet2 import to_isonet2_orientation
 from tomobear.backends.reconstruction import _write_canonical_zarr
+from tomobear.models import Artifact, ArtifactKind, AxisOrder
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -31,6 +33,166 @@ def test_sampled_regions_are_isonet2s_own_mask() -> None:
         theirs = _isonet2_mw2d(dim, (90 + tilt_min, 90 - tilt_max)).astype(bool)
         disagree = (ours != theirs) & band
         assert disagree.sum() == 0, np.argwhere(disagree)
+
+
+SHAPE = (128, 64, 128)
+"""z, y, x: side regions of about 400 samples at -60..+21, eight slabs of 8 along y."""
+LOW_TILT, HIGH_TILT = -60.0, 21.0
+
+
+def _angular(rng: np.random.Generator, low: float, high: float) -> np.ndarray:
+    """Random volume (IsoNet2's orientation) whose power lies at angles (low, high) of
+    the (kz, kx) plane, at every ky: what a tilt range low..high samples."""
+
+    kz = np.fft.fftfreq(SHAPE[0])[:, None, None]
+    kx = np.fft.fftfreq(SHAPE[2])[None, None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        phi = np.degrees(np.arctan(kz / kx))
+    phi = np.where(kx == 0, 90.0, phi)
+    inside = (phi > low) & (phi < high)
+    return np.real(np.fft.ifftn(np.fft.fftn(rng.standard_normal(SHAPE)) * inside))
+
+
+def _tomogram(rng: np.random.Generator, low: float = LOW_TILT, high: float = HIGH_TILT):
+    """Data over low..high, over a faint isotropic floor so no region is empty."""
+
+    return _angular(rng, low, high) + 0.05 * rng.standard_normal(SHAPE)
+
+
+def _readings(before: np.ndarray, after: np.ndarray):
+    slabs = isonet2_wedge_fill.slab_tables(before, after, LOW_TILT, HIGH_TILT)
+    return (
+        isonet2_wedge_fill.estimate([isonet2_wedge_fill.data_side(t) for t in slabs]),
+        isonet2_wedge_fill.estimate([isonet2_wedge_fill.fill_side(t) for t in slabs]),
+    )
+
+
+def test_the_slab_error_rarely_calls_isotropic_noise_a_side() -> None:
+    """White noise before, more white noise added: no side holds data or gained more.
+
+    At 3 standard errors over 8 slabs, about 2 in 100 such readings cross by
+    chance; 20 seeds allow 3 crossings per reading, and an error too small
+    (slabs not read on their own, or divided by n) gives far more.
+    """
+
+    crossed = {"data": 0, "fill": 0}
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        before = rng.standard_normal(SHAPE)
+        data, fill = _readings(before, before + rng.standard_normal(SHAPE))
+        crossed["data"] += data.sign != 0
+        crossed["fill"] += fill.sign != 0
+    assert crossed["data"] <= 3 and crossed["fill"] <= 3, crossed
+
+
+def test_the_readings_find_the_data_and_the_fill_on_their_sides() -> None:
+    rng = np.random.default_rng(7)
+    before = _tomogram(rng)
+
+    data, fill = _readings(before, before + _angular(rng, 21.0, 60.0))
+    assert data.sign == 1 and data.above == data.count == 8
+    assert fill.sign == 1, fill
+
+    _, fill = _readings(before, before + _angular(rng, -60.0, -21.0))
+    assert fill.sign == -1, fill
+
+    # The data on the mirror side: the range or the orientation is the wrong way round.
+    mirrored = _tomogram(rng, -HIGH_TILT, -LOW_TILT)
+    data, _ = _readings(mirrored, mirrored)
+    assert data.sign == -1, data
+
+
+def test_against_compares_a_true_range_run_with_its_mirror(tmp_path: Path, capsys) -> None:
+    """The verdict follows the paired fill and the models' wedge_mirrored, not their order."""
+
+    rng = np.random.default_rng(3)
+    before = _tomogram(rng)
+    fill_missing = before + _angular(rng, 21.0, 60.0)
+    fill_recorded = before + _angular(rng, -60.0, -21.0)
+    again = before + _angular(rng, 21.0, 60.0)
+    registry = ArtifactRegistry.empty()
+    registry.add(_volume_artifact(tmp_path, "TS_01:tomogram:fine", ArtifactKind.TOMOGRAM, before))
+    runs = {
+        "true": (False, fill_missing),
+        "mirror": (True, fill_recorded),
+        "repeat": (False, again),
+        # A mirrored run that filled the unrecorded side: IsoNet2 read it mirrored.
+        "upside": (True, fill_missing),
+        "plain": (False, fill_recorded),
+    }
+    for name, (mirrored, volume) in runs.items():
+        registry.add(
+            Artifact(
+                id=f"isonet2_model:{name}",
+                kind=ArtifactKind.RESTORATION_MODEL,
+                path=tmp_path / f"{name}.pt",
+                parameters={"tilt_series_ids": ["TS_01"], "wedge_mirrored": mirrored},
+            )
+        )
+        restored = _volume_artifact(
+            tmp_path,
+            f"TS_01:tomogram:full:isonet2:{name}",
+            ArtifactKind.DENOISED_TOMOGRAM,
+            volume,
+        )
+        registry.add(
+            restored.model_copy(
+                update={
+                    "parameters": {
+                        **restored.parameters,
+                        "input_tomogram_id": "TS_01:tomogram:fine",
+                        "restoration_model_id": f"isonet2_model:{name}",
+                        "tilt_min_deg": LOW_TILT,
+                        "tilt_max_deg": HIGH_TILT,
+                        "wedge_mirrored": mirrored,
+                    }
+                }
+            )
+        )
+    path = tmp_path / "artifacts.json"
+    registry.write(path)
+
+    def against(first: str, second: str) -> str:
+        capsys.readouterr()
+        argv = ["--registry", str(path), "--model", f"isonet2_model:{first}"]
+        assert isonet2_wedge_fill.main([*argv, "--against", f"isonet2_model:{second}"]) == 0
+        return capsys.readouterr().out
+
+    for first, second in (("true", "mirror"), ("mirror", "true")):
+        report = against(first, second)
+        assert "first:      TS_01:tomogram:full:isonet2:true, given the true range" in report
+        assert "IsoNet2 reads the range as this pipeline writes it" in report
+    assert "IsoNet2 reads the range mirrored" in against("plain", "upside")
+    assert "what training alone changes" in against("true", "repeat")
+
+    # One model's own report keeps the true range and says it was given the mirror.
+    capsys.readouterr()
+    assert (
+        isonet2_wedge_fill.main(["--registry", str(path), "--model", "isonet2_model:mirror"]) == 0
+    )
+    report = capsys.readouterr().out
+    assert "tilt range: -60.0 .. +21.0" in report
+    assert "given:      the mirror" in report
+    assert "The tomogram's data lie where the tilt range says" in report
+
+
+def _volume_artifact(
+    tmp_path: Path, artifact_id: str, kind: ArtifactKind, isonet2_zyx: np.ndarray
+) -> Artifact:
+    """Stored canonical, as the pipeline stores it: the script turns it back."""
+
+    path = tmp_path / f"{artifact_id.replace(':', '_')}.zarr"
+    canonical = to_isonet2_orientation(isonet2_zyx.astype(np.float32))
+    zarr.save(path, canonical)
+    return Artifact(
+        id=artifact_id,
+        kind=kind,
+        path=path,
+        shape=SHAPE,
+        dtype="float32",
+        axis_order=AxisOrder.ZYX,
+        parameters={"tilt_series_id": "TS_01"},
+    )
 
 
 def _imod(program: str) -> str | None:

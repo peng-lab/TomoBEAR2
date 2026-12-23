@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -134,6 +135,7 @@ def test_training_writes_the_standard_orientation_and_registers_the_model(
     assert model.path.read_bytes() == b"weights"
     assert model.path.parent.parent == tmp_path / "outputs" / "restoration_models" / "trial"
     assert model.parameters["is_ctf_flipped"] is True
+    assert model.parameters["wedge_mirrored"] is False
     assert model.pixel_spacing_angstrom == pytest.approx(13.5)
     np.testing.assert_array_equal(fake.inputs["TS_01"], _canonical("TS_01")[::-1])
 
@@ -368,6 +370,7 @@ def test_prediction_turns_the_result_back_and_registers_it_beside_the_tomogram(
     assert restored.axis_order is AxisOrder.ZYX
     assert restored.parameters["restoration_model_id"] == model.id
     assert restored.parameters["tilt_min_deg"] == -51.0
+    assert restored.parameters["wedge_mirrored"] is False
     assert qc.id == "TS_01:qc:restoration:isonet2:trial"
     assert registry.get(qc.id) == qc
     predict = fake.commands[-1]
@@ -379,6 +382,101 @@ def test_prediction_turns_the_result_back_and_registers_it_beside_the_tomogram(
     report = TomogramRestorationQc.model_validate_json(qc.path.read_text())
     assert report.status is QcStatus.PASS
     assert report.shape == SHAPE
+
+
+def test_a_mirrored_control_gives_isonet2_the_mirror_and_keeps_the_true_range(
+    tmp_path: Path,
+) -> None:
+    """--mirror-wedge: the STARs of training and prediction carry (-tilt_max, -tilt_min).
+
+    The artifacts keep the tomogram's own range, which the wedge readout splits
+    the plane by, and say the network was given the mirror.
+    """
+
+    fake = FakeIsoNet2()
+    item = _input(tmp_path, "TS_01", (-51.0, 0.0, 54.0))
+    registry = ArtifactRegistry.empty()
+    registry.add(item.tomogram)
+    model = train_and_register(
+        IsoNet2Trainer(fake),
+        [item],
+        _context(tmp_path),
+        registry,
+        model_name="mirror",
+        settings=RefineSettings(epochs=10, save_interval=10),
+        subtomos_per_tomogram=10,
+        mirror_wedge=True,
+    )
+
+    [row] = fake.stars[0]
+    assert (row["rlnTiltMin"], row["rlnTiltMax"]) == ("-54.00", "51.00")
+    [kept] = _read_star(Path(model.parameters["star_path"]))
+    assert (kept["rlnTiltMin"], kept["rlnTiltMax"]) == ("-54.00", "51.00")
+    assert model.parameters["wedge_mirrored"] is True
+    summary = json.loads(Path(model.parameters["summary_path"]).read_text())
+    assert summary["wedge_mirrored"] is True
+    [tomogram] = summary["tomograms"]
+    assert (tomogram["tilt_min_deg"], tomogram["tilt_max_deg"]) == (-51.0, 54.0)
+    assert tomogram["isonet2_tilt_range_deg"] == [-54.0, 51.0]
+
+    restored, _ = restore_and_register(
+        IsoNet2RestorationBackend(fake),
+        item.tomogram,
+        _manifest("TS_01"),
+        _context(tmp_path, isonet2_model_artifact=model, restoration_input=item),
+        registry,
+    )
+
+    [row] = fake.stars[-1]
+    assert (row["rlnTiltMin"], row["rlnTiltMax"]) == ("-54.00", "51.00")
+    assert restored.parameters["wedge_mirrored"] is True
+    assert restored.parameters["tilt_min_deg"] == -51.0
+    assert restored.parameters["tilt_max_deg"] == 54.0
+
+
+def test_mirror_wedge_from_the_command_line(tmp_path: Path, monkeypatch) -> None:
+    fake = FakeIsoNet2()
+    registry = ArtifactRegistry.empty()
+    _register_lineage(tmp_path, registry, "TS_01")
+    manifest = tmp_path / "TS_01.json"
+    manifest.write_text(_manifest("TS_01").model_dump_json())
+    registry_path = tmp_path / "artifacts.json"
+    registry.write(registry_path)
+    executable = tmp_path / "isonet.py"
+    executable.touch()
+    monkeypatch.setattr(cli, "IsoNet2Trainer", lambda: IsoNet2Trainer(fake))
+
+    trained = CliRunner().invoke(
+        cli.app,
+        [
+            "train-restoration",
+            "--manifest",
+            str(manifest),
+            "--registry",
+            str(registry_path),
+            "--out",
+            str(tmp_path / "outputs"),
+            "--name",
+            "mirror",
+            "--epochs",
+            "10",
+            "--save-interval",
+            "10",
+            "--mirror-wedge",
+            "--isonet2-executable",
+            str(executable),
+            "--device",
+            "cpu",
+        ],
+    )
+
+    assert trained.exit_code == 0, trained.output
+    assert "tilt ranges: MIRRORED" in trained.output
+    [row] = fake.stars[0]
+    # The tomogram's .tlt runs -45..+60.
+    assert (row["rlnTiltMin"], row["rlnTiltMax"]) == ("-60.00", "45.00")
+    model = ArtifactRegistry.load(registry_path).get("isonet2_model:mirror")
+    assert model.parameters["wedge_mirrored"] is True
 
 
 def test_prediction_refuses_a_model_trained_on_other_flipping(tmp_path: Path) -> None:

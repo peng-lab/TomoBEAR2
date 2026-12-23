@@ -19,6 +19,11 @@ predictions, registered as the restored version of the full tomogram.
 Whether the input was phase flipped is not a setting: it is what reconstruction
 recorded on the tomogram (`ctf_corrected`), handed to IsoNet2 as isCTFflipped at
 training and again at prediction, which must agree.
+
+`mirror_wedge` trains a control: IsoNet2 is given the mirror of each tilt range
+(isonet2.given_tilt_range), at training and, through the model, at prediction.
+The artifacts keep the tomogram's own range in tilt_min_deg and tilt_max_deg
+and say `wedge_mirrored`; only the STAR files carry the mirror.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from tomobear.backends.isonet2 import (
     StarTomogram,
     ZeroTiltDefocus,
     from_isonet2_orientation,
+    given_tilt_range,
     model_file,
     predict_command,
     refine_command,
@@ -111,6 +117,7 @@ class IsoNet2Trainer:
         model_name: str,
         settings: RefineSettings,
         subtomos_per_tomogram: int,
+        mirror_wedge: bool = False,
     ) -> Artifact:
         if not inputs:
             raise ValueError("training needs at least one tomogram")
@@ -163,6 +170,7 @@ class IsoNet2Trainer:
             for item in inputs:
                 full, half1, half2 = _write_inputs(item, tomogram_dir, pixel, n2n=n2n)
                 low, high = tilt_range(item.tilt_angles)
+                given_low, given_high = given_tilt_range(item.tilt_angles, mirrored=mirror_wedge)
                 rows.append(
                     StarTomogram(
                         full=full,
@@ -173,8 +181,8 @@ class IsoNet2Trainer:
                         voltage_kv=item.voltage_kv,
                         spherical_aberration_mm=item.spherical_aberration_mm,
                         amplitude_contrast=item.amplitude_contrast,
-                        tilt_min_deg=low,
-                        tilt_max_deg=high,
+                        tilt_min_deg=given_low,
+                        tilt_max_deg=given_high,
                         number_subtomos=subtomos_per_tomogram,
                     )
                 )
@@ -185,6 +193,7 @@ class IsoNet2Trainer:
                         "shape": list(shapes[item.tilt_series_id]),
                         "tilt_min_deg": low,
                         "tilt_max_deg": high,
+                        "isonet2_tilt_range_deg": [given_low, given_high],
                         "defocus_angstrom": item.defocus.defocus_angstrom,
                         "defocus_view_angle_deg": item.defocus.angle_deg,
                         "half_tomogram_ids": [half.id for half in item.halves or () if n2n],
@@ -223,6 +232,7 @@ class IsoNet2Trainer:
                         "model_name": model_name,
                         "orientation": ORIENTATION_NOTE,
                         "settings": settings.__dict__,
+                        "wedge_mirrored": mirror_wedge,
                         "subtomos_per_tomogram": subtomos_per_tomogram,
                         "pixel_size_angstrom": pixel,
                         "tomograms": summary_rows,
@@ -260,6 +270,7 @@ class IsoNet2Trainer:
                 "bfactor": settings.bfactor,
                 "mw_weight": settings.mw_weight,
                 "mixed_precision": settings.mixed_precision,
+                "wedge_mirrored": mirror_wedge,
                 "subtomos_per_tomogram": subtomos_per_tomogram,
                 "input_tomogram_ids": [item.tomogram.id for item in inputs],
                 "half_tomogram_ids": [
@@ -287,6 +298,7 @@ def train_and_register(
     model_name: str,
     settings: RefineSettings,
     subtomos_per_tomogram: int,
+    mirror_wedge: bool = False,
     replace_existing: bool = False,
 ) -> Artifact:
     model = trainer.train(
@@ -295,6 +307,7 @@ def train_and_register(
         model_name=model_name,
         settings=settings,
         subtomos_per_tomogram=subtomos_per_tomogram,
+        mirror_wedge=mirror_wedge,
     )
     registry.add(model, replace=replace_existing)
     return model
@@ -346,6 +359,8 @@ class IsoNet2RestorationBackend:
         executable = _resolve_isonet2_executable(context)
         gpu_ids = _optional_string_parameter(context, "isonet2_gpu_id")
         is_flipped = bool(model.parameters["is_ctf_flipped"])
+        # A control network is given the mirror at prediction too, as in training.
+        mirrored = bool(model.parameters.get("wedge_mirrored", False))
 
         paths.restoration_dir.mkdir(parents=True, exist_ok=True)
         paths.qc_dir.mkdir(parents=True, exist_ok=True)
@@ -365,6 +380,7 @@ class IsoNet2RestorationBackend:
             # n2n predicts each half and averages them (IsoNet2's own predict).
             full, half1, half2 = _write_inputs(item, isonet_input_dir, voxel_spacing, n2n=n2n)
             low, high = tilt_range(item.tilt_angles)
+            given_low, given_high = given_tilt_range(item.tilt_angles, mirrored=mirrored)
             write_tomograms_star(
                 [
                     StarTomogram(
@@ -376,8 +392,8 @@ class IsoNet2RestorationBackend:
                         voltage_kv=item.voltage_kv,
                         spherical_aberration_mm=item.spherical_aberration_mm,
                         amplitude_contrast=item.amplitude_contrast,
-                        tilt_min_deg=low,
-                        tilt_max_deg=high,
+                        tilt_min_deg=given_low,
+                        tilt_max_deg=given_high,
                         number_subtomos=1,
                     )
                 ],
@@ -456,6 +472,7 @@ class IsoNet2RestorationBackend:
                 "is_ctf_flipped": is_flipped,
                 "tilt_min_deg": low,
                 "tilt_max_deg": high,
+                "wedge_mirrored": mirrored,
                 "defocus_angstrom": item.defocus.defocus_angstrom,
                 "orientation": ORIENTATION_NOTE,
                 "isonet2_output_mrc_name": restored_mrc.name,

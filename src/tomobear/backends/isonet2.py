@@ -90,6 +90,19 @@ def tilt_range(angles: Sequence[float]) -> tuple[float, float]:
     return min(values), max(values)
 
 
+def given_tilt_range(angles: Sequence[float], *, mirrored: bool) -> tuple[float, float]:
+    """The tilt range IsoNet2 is given: `tilt_range`, or its mirror for the wedge control.
+
+    The mirror, (-tilt_max, -tilt_min), is what IsoNet2 would be given if the
+    orientation in the module docstring were the wrong way round. A network
+    trained on it is a control for scripts/isonet2_wedge_fill.py, never a
+    restoration (train-restoration --mirror-wedge).
+    """
+
+    low, high = tilt_range(angles)
+    return (-high, -low) if mirrored else (low, high)
+
+
 def read_tilt_angles(path: Path) -> list[float]:
     """The angles of an IMOD .tlt file, one per view."""
 
