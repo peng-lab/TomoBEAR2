@@ -114,8 +114,11 @@ ARETOMO3_MIN_ALIGN_Z_PX = 200
 ARETOMO_CONVERGED_PX = 2.0
 # The aligned stack AreTomo2 writes is thrown away; binning it keeps it small.
 _DISCARDED_OUTPUT_BINNING = 8
-# AreTomo3's file names are built in 256-byte buffers (CTsPackage, CSaveAlignFile).
-_ARETOMO3_PATH_BYTES = 255
+# AreTomo3 builds its file names in 256-byte buffers (CTsPackage, CSaveAlignFile).
+# AreTomo2 1.1.3 keeps each path argument in one too, without a check: on max a
+# 262-byte -InMrc was cut at 256 and ran on into -OutMrc, and the end of a 265-byte
+# -AngFile landed in -RoiFile (jobs 4189846, 4189854), so it could not open its input.
+_ARETOMO_PATH_BYTES = 255
 
 _ALN_ROW = re.compile(
     r"^\s*(?P<sec>\d+)\s+(?P<rot>\S+)\s+(?P<gmag>\S+)\s+(?P<tx>\S+)\s+(?P<ty>\S+)"
@@ -433,11 +436,13 @@ class AretomoAlignmentBackend:
 
         paths.output_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
-            prefix=f".{manifest.tilt_series_id}-aretomo-", dir=paths.output_dir.resolve()
+            # Short names: the series' folder names it already, and AreTomo
+            # cannot take a path over _ARETOMO_PATH_BYTES.
+            prefix=".aretomo-", dir=paths.output_dir.resolve()
         ) as temporary:
             root = Path(temporary)
-            input_stack = root / f"{manifest.tilt_series_id}_aretomo_input.mrc"
-            angle_file = root / f"{manifest.tilt_series_id}_aretomo_input.rawtlt"
+            input_stack = root / "ts_input.mrc"
+            angle_file = root / "ts_input.rawtlt"
             if aretomo3:
                 command, aln_written = _aretomo3_command(
                     executable, root, input_stack, initial_axis=initial_axis,
@@ -667,6 +672,7 @@ def _aretomo2_command(
     the input's name (CSaveAlnFile::DoIt)."""
 
     output_stack = root / input_stack.name.replace("_input", "_aligned")
+    _refuse_long_paths(root, input_stack, output_stack, angle_file, program="AreTomo2")
     command = [
         str(executable),
         "-InMrc", str(input_stack),
@@ -683,6 +689,18 @@ def _aretomo2_command(
         "-Gpu", str(gpu),
     ]
     return command, root / f"{input_stack.stem}.aln"
+
+
+def _refuse_long_paths(root: Path, *paths: Path, program: str) -> None:
+    """Refuse before the run a path that AreTomo would cut (_ARETOMO_PATH_BYTES)."""
+
+    longest = max(len(os.fsencode(path)) for path in paths)
+    if longest > _ARETOMO_PATH_BYTES:
+        raise ValueError(
+            f"{program} keeps its file names in {_ARETOMO_PATH_BYTES + 1}-byte buffers, "
+            f"and the ones it would use under {root} reach {longest} bytes; "
+            "run the project from a shorter path"
+        )
 
 
 def _aretomo3_command(
@@ -704,13 +722,10 @@ def _aretomo3_command(
     output_dir = root / "aretomo3_out"
     # AreTomo3 does not make its output folder.
     output_dir.mkdir()
-    longest = len(os.fsencode(output_dir / input_stack.stem)) + len(b"/TiltSeries_TimeStamp.csv")
-    if max(longest, len(os.fsencode(input_stack))) > _ARETOMO3_PATH_BYTES:
-        raise ValueError(
-            f"AreTomo3 keeps its file names in {_ARETOMO3_PATH_BYTES + 1}-byte buffers, "
-            f"and the ones it would build under {root} reach {longest} bytes; "
-            "run the project from a shorter path"
-        )
+    _refuse_long_paths(
+        root, input_stack, output_dir / f"{input_stack.stem}/TiltSeries_TimeStamp.csv",
+        program="AreTomo3",
+    )
     command = [
         str(executable),
         "-InPrefix", str(input_stack),

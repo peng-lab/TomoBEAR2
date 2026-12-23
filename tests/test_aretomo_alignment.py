@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 import subprocess
 import sys
 import tomllib
@@ -185,16 +186,16 @@ def test_a_point_on_the_tilt_axis_lands_on_the_vertical_axis(binning):
 # --- the backend ---------------------------------------------------------------
 
 
-def _manifest() -> TiltSeriesManifest:
+def _manifest(series: str = "TS_A") -> TiltSeriesManifest:
     return TiltSeriesManifest(
-        tilt_series_id="TS_A",
-        source_mdoc=Path("TS_A.mdoc"),
+        tilt_series_id=series,
+        source_mdoc=Path(f"{series}.mdoc"),
         raw_pixel_spacing_angstrom=PIXEL,
         images=[
             TiltImage(
                 z_value=z,
                 tilt_angle_deg=angle,
-                subframe_path=f"TS_A_{z:03d}.eer",
+                subframe_path=f"{series}_{z:03d}.eer",
                 num_subframes=1,
                 pixel_spacing_angstrom=PIXEL,
                 binning=1,
@@ -204,26 +205,26 @@ def _manifest() -> TiltSeriesManifest:
     )
 
 
-def _inputs(tmp_path: Path) -> tuple[Artifact, Artifact]:
+def _inputs(tmp_path: Path, series: str = "TS_A") -> tuple[Artifact, Artifact]:
     """A tilt stack whose section z is filled with z + 1, and a coarse alignment."""
 
-    stack_path = tmp_path / "TS_A.mrc"
+    stack_path = tmp_path / f"{series}.mrc"
     data = np.stack([np.full((8, 8), z + 1.0, dtype=np.float32) for z in ANGLES])
     with mrcfile.new(stack_path) as stack:
         stack.set_data(data)
         stack.voxel_size = PIXEL
     tilt_stack = Artifact(
-        id="TS_A:tilt_stack",
+        id=f"{series}:tilt_stack",
         kind=ArtifactKind.TILT_STACK,
         path=stack_path,
         shape=(5, 8, 8),
         dtype="float32",
         axis_order=AxisOrder.TYX,
         pixel_spacing_angstrom=PIXEL,
-        parameters={"tilt_series_id": "TS_A"},
+        parameters={"tilt_series_id": series},
     )
     coarse = TiltAlignment(
-        tilt_series_id="TS_A",
+        tilt_series_id=series,
         backend="imod-xcorr",
         stage="coarse",
         input_stack_id=tilt_stack.id,
@@ -239,14 +240,14 @@ def _inputs(tmp_path: Path) -> tuple[Artifact, Artifact]:
         ],
         excluded_z_values=COARSE_EXCLUDED,
     )
-    coarse_path = tmp_path / "TS_A_coarse.json"
+    coarse_path = tmp_path / f"{series}_coarse.json"
     coarse_path.write_text(coarse.model_dump_json())
     coarse_artifact = Artifact(
-        id="TS_A:alignment:coarse",
+        id=f"{series}:alignment:coarse",
         kind=ArtifactKind.ALIGNMENT,
         path=coarse_path,
         parent_ids=[tilt_stack.id],
-        parameters={"stage": "coarse", "tilt_series_id": "TS_A",
+        parameters={"stage": "coarse", "tilt_series_id": series,
                     "excluded_z_values": COARSE_EXCLUDED},
     )
     return tilt_stack, coarse_artifact
@@ -281,6 +282,12 @@ class _FakeAretomo:
     ) -> subprocess.CompletedProcess[str]:
         del cwd, env, stdin
         self.commands.append(list(command))
+        given = [_after(command, option) for option in ("-InMrc", "-OutMrc", "-AngFile")]
+        if max(len(os.fsencode(path)) for path in given) > 255:
+            # AreTomo2 1.1.3 cuts a longer path at 256 bytes and opens nothing.
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="Error: unable to open MRC file"
+            )
         in_mrc = Path(_after(command, "-InMrc"))
         out_mrc = Path(_after(command, "-OutMrc"))
         with mrcfile.open(in_mrc, permissive=True) as stack:
@@ -654,7 +661,7 @@ def test_aretomo3_refuses_a_tilt_offset_it_could_only_take_from_its_ctf(tmp_path
 
 @pytest.mark.usefixtures("_aretomo3")
 def test_aretomo3_paths_longer_than_its_buffers_are_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(at, "_ARETOMO3_PATH_BYTES", len(str(tmp_path)) + 10)
+    monkeypatch.setattr(at, "_ARETOMO_PATH_BYTES", len(str(tmp_path)) + 10)
     tilt_stack, coarse = _inputs(tmp_path)
     fake = _FakeAretomo3()
     with pytest.raises(ValueError, match="shorter path"):
@@ -662,6 +669,37 @@ def test_aretomo3_paths_longer_than_its_buffers_are_refused(tmp_path, monkeypatc
             tilt_stack, coarse, _manifest(), _context(tmp_path)
         )
     assert fake.commands == []
+
+
+def test_aretomo2_paths_longer_than_its_buffers_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "_ARETOMO_PATH_BYTES", len(str(tmp_path)) + 10)
+    tilt_stack, coarse = _inputs(tmp_path)
+    fake = _FakeAretomo()
+    with pytest.raises(ValueError, match="shorter path"):
+        at.AretomoAlignmentBackend(fake).align(
+            tilt_stack, coarse, _manifest(), _context(tmp_path)
+        )
+    assert fake.commands == []
+
+
+def test_aretomo2_paths_fit_its_buffers_for_a_long_series_name(tmp_path):
+    """EMPIAR-11830's 2022 series failed on max (jobs 4189846, 4189854): their
+    48-character name came three times in each path AreTomo2 was given, 265 bytes
+    under a fine folder of 128, and AreTomo2 cut -InMrc at 256 and opened nothing."""
+
+    series = "01112022_BrnoKrios_Arctis_p3xe_grid1_Position_15"
+    tilt_stack, coarse = _inputs(tmp_path, series)
+    fake = _FakeAretomo()
+    at.AretomoAlignmentBackend(fake).align(
+        tilt_stack, coarse, _manifest(series), _context(tmp_path)
+    )
+    [command] = fake.commands
+    given = [_after(command, option) for option in ("-InMrc", "-OutMrc", "-AngFile")]
+    fine = Path(given[0]).parent.parent
+    assert fine.name == "fine" and fine.parent.name == series
+    added = max(len(os.fsencode(path)) for path in given) - len(os.fsencode(fine))
+    # max's fine folder for this series: /fast/.../outputs/chlamy/alignments/<series>/fine
+    assert 128 + added <= 255
 
 
 # --- the version and the CLI with a stand-in executable --------------------------
