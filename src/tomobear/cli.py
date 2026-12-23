@@ -4205,9 +4205,7 @@ def visualize_picks(
     segmentation = (
         segmentations[0]
         if len(segmentations) == 1
-        else _optional_segmentation_artifact(
-            artifact_registry, tilt_series_manifest, variant=variant
-        )
+        else _segmentation_to_show(artifact_registry, tilt_series_manifest, variant=variant)
     )
     parameters: dict[str, Any] = {}
     if imod_dir is not None:
@@ -4524,7 +4522,7 @@ def _report_artifacts(
             if len(segmentations) == 1
             else attempt(
                 "membranes",
-                lambda: _optional_segmentation_artifact(registry, manifest, variant=variant),
+                lambda: _segmentation_to_show(registry, manifest, variant=variant),
             )
         )
     else:
@@ -4538,7 +4536,7 @@ def _report_artifacts(
         )
         segmentation = attempt(
             "membranes",
-            lambda: _optional_segmentation_artifact(registry, manifest, variant=variant),
+            lambda: _segmentation_to_show(registry, manifest, variant=variant),
         )
     if (
         segmentation is not None
@@ -6195,6 +6193,44 @@ def _optional_segmentation_artifact(
         for artifact in registry.by_kind(ArtifactKind.SEGMENTATION)
         if artifact.covers(manifest.tilt_series_id)
     ]
+    if not matches:
+        return None
+    return _select_variant(
+        matches,
+        what="segmentation",
+        tilt_series_id=manifest.tilt_series_id,
+        variant=variant,
+    )
+
+
+def _segmentation_to_show(
+    registry: ArtifactRegistry,
+    manifest: TiltSeriesManifest,
+    *,
+    variant: str | None = None,
+) -> Artifact | None:
+    """The membranes to draw beside picks whose lineage names none, or None.
+
+    A masked search refuses when its label finds no membranes but another lane's
+    exist, since searching unmasked by accident would be worse than stopping
+    (`_optional_segmentation_artifact`). A view only leaves them out. A lane that
+    picks in another lane's tomograms without a mask segments nothing under its
+    own label, and the other lane's membranes are not its to draw: visualize-picks
+    stopped gag-bin8-nomask at TS_01 on "no segmentation for TS_01 with variant
+    'bin8-nomask'" (job 45355787, Munich, 22 December 2026). submit_lanes also
+    lets such a lane run beside the other lane's segment-tomogram, which must then
+    write nothing this reads. Two candidates under the label are still an error.
+    """
+
+    matches = [
+        artifact
+        for artifact in registry.by_kind(ArtifactKind.SEGMENTATION)
+        if artifact.covers(manifest.tilt_series_id)
+    ]
+    if variant is not None:
+        matches = [artifact for artifact in matches if _labelled(artifact, variant)] or [
+            artifact for artifact in matches if _label_of(artifact) is None
+        ]
     if not matches:
         return None
     return _select_variant(
