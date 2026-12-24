@@ -118,7 +118,7 @@ class ImodTiltXcorrAlignmentBackend:
                 tilt_stack.path,
                 binned_stack_path,
                 binning=input_binning,
-                pixel_spacing_angstrom=tilt_stack.pixel_spacing_angstrom,
+                source_pixel_spacing_angstrom=tilt_stack.pixel_spacing_angstrom,
                 section_indices=alignment_order,
             )
             write_tilt_angles_file(
@@ -458,16 +458,21 @@ def write_binned_mrc_stack(
     output_path: Path,
     *,
     binning: int,
-    pixel_spacing_angstrom: float | None,
+    source_pixel_spacing_angstrom: float | None,
     section_indices: Sequence[int],
 ) -> list[float]:
+    """Bin `section_indices` of `source_path` `binning` times into `output_path`.
+
+    `source_pixel_spacing_angstrom` is the pixel of `source_path`; the output's
+    header gets it times `binning`. Returns each written plane's standard deviation.
+    """
     if source_path.suffix == ".zarr" or source_path.is_dir():
         source = cast(Any, zarr.open(source_path, mode="r"))
         return _write_binned_array(
             source,
             output_path,
             binning=binning,
-            pixel_spacing_angstrom=pixel_spacing_angstrom,
+            source_pixel_spacing_angstrom=source_pixel_spacing_angstrom,
             section_indices=section_indices,
         )
     with mrcfile.open(source_path, permissive=True) as source_mrc:
@@ -475,7 +480,7 @@ def write_binned_mrc_stack(
             source_mrc.data,
             output_path,
             binning=binning,
-            pixel_spacing_angstrom=pixel_spacing_angstrom,
+            source_pixel_spacing_angstrom=source_pixel_spacing_angstrom,
             section_indices=section_indices,
         )
 
@@ -485,7 +490,7 @@ def _write_binned_array(
     output_path: Path,
     *,
     binning: int,
-    pixel_spacing_angstrom: float | None,
+    source_pixel_spacing_angstrom: float | None,
     section_indices: Sequence[int],
 ) -> list[float]:
     source_tilts, height, width = (int(axis_size) for axis_size in source.shape)
@@ -528,8 +533,8 @@ def _write_binned_array(
                 ).mean(axis=(1, 3), dtype=np.float32)
             output_mrc.data[output_index, :, :] = plane
             projection_std.append(float(plane.std(dtype=np.float64)))
-        if pixel_spacing_angstrom is not None:
-            output_mrc.voxel_size = pixel_spacing_angstrom * binning
+        if source_pixel_spacing_angstrom is not None:
+            output_mrc.voxel_size = source_pixel_spacing_angstrom * binning
     return projection_std
 
 

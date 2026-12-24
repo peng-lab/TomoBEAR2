@@ -110,7 +110,7 @@ class ImodFinalAlignedStackBackend:
                 tilt_stack.path,
                 binned_input,
                 binning=output_binning,
-                pixel_spacing_angstrom=pixel_spacing,
+                source_pixel_spacing_angstrom=pixel_spacing,
                 section_indices=source_indices,
             )
             _write_scaled_transforms(

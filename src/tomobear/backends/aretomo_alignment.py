@@ -459,7 +459,7 @@ class AretomoAlignmentBackend:
                 tilt_stack.path,
                 input_stack,
                 binning=1,
-                pixel_spacing_angstrom=pixel,
+                source_pixel_spacing_angstrom=pixel,
                 section_indices=order,
             )
             write_tilt_angles_file(angle_file, nominal)

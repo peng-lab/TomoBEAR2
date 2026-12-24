@@ -1716,7 +1716,7 @@ def _write_prealigned_tracking_stack(
         tilt_stack.path,
         input_stack,
         binning=binning,
-        pixel_spacing_angstrom=raw_pixel_spacing,
+        source_pixel_spacing_angstrom=raw_pixel_spacing,
         section_indices=included_indices,
     )
     _write_imod_transforms(

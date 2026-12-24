@@ -120,7 +120,7 @@ class ImodCoarseAlignmentQcBackend:
                 tilt_stack.path,
                 input_stack_path,
                 binning=preview_binning,
-                pixel_spacing_angstrom=tilt_stack.pixel_spacing_angstrom,
+                source_pixel_spacing_angstrom=tilt_stack.pixel_spacing_angstrom,
                 section_indices=preview_order,
             )
             _write_scaled_xf(

@@ -4,6 +4,7 @@ import math
 from collections import Counter
 from types import SimpleNamespace
 
+import mrcfile
 import numpy as np
 import pytest
 
@@ -23,6 +24,7 @@ from tomobear.relion_export import (
     assign_halves,
     box_start,
     defocus_angle_in_raw_frame,
+    export_series,
     optimisation_set_text,
     pre_exposures,
     relion_pose,
@@ -522,6 +524,45 @@ def test_defocus_is_read_by_z_value_from_the_ctf_model(tmp_path) -> None:
     plotter = _defocus_by_z(_ctf_sources(tmp_path, backend="ctfplotter"), notes)
     assert plotter[11] == (30001.0 - 500.0, 30001.0 - 500.0, 0.0)
     assert any("without astigmatism" in note for note in notes)
+
+
+@pytest.mark.parametrize("stack_binning, stack_pixel", [(None, 5.4), (2, 2.7)])
+def test_the_stack_header_carries_the_stacks_own_pixel(tmp_path, stack_binning, stack_pixel):
+    """write_binned_mrc_stack bins the pixel it is given: given the binned one, the
+    header said raw x b^2 (43.2 A for TS_01's 5.4 A stack)."""
+
+    raw = tmp_path / "raw.st"
+    with mrcfile.new(raw) as handle:
+        handle.set_data(np.zeros((3, 16, 16), dtype=np.float32))
+        handle.voxel_size = 1.35
+    tilts = {10: -3.0, 11: 0.0, 12: 3.0}
+    identity = {"a11": 1.0, "a12": 0.0, "a21": 0.0, "a22": 1.0}
+    unshifted = {"shift_x_px": 0.0, "shift_y_px": 0.0}
+    sources = SeriesSources(
+        name="TS",
+        tomogram=SimpleNamespace(binning=4, parameters={}, shape=(2, 4, 4)),
+        alignment=SimpleNamespace(
+            transforms=[
+                AlignmentTransform(z_value=z, tilt_angle_deg=t, **identity, **unshifted)
+                for z, t in tilts.items()
+            ]
+        ),
+        raw_stack=SimpleNamespace(path=raw),
+        final_stack=SimpleNamespace(binning=4, parameters={"raw_pixel_spacing_angstrom": 1.35}),
+        ctf_model=None,
+        manifest=SimpleNamespace(
+            images=[
+                SimpleNamespace(
+                    z_value=z, tilt_angle_deg=t, exposure_dose=3.0, defocus_um=3.0, metadata={}
+                )
+                for z, t in tilts.items()
+            ]
+        ),
+    )
+    exported = export_series(sources, tmp_path / "export", stack_binning=stack_binning)
+    with mrcfile.open(tmp_path / "export" / "tilt_series" / "TS.mrcs", header_only=True) as handle:
+        assert float(handle.voxel_size.x) == pytest.approx(stack_pixel)
+    assert exported.placement.stack_pixel_angstrom == pytest.approx(stack_pixel)
 
 
 # A class of an MRA run -------------------------------------------------------
