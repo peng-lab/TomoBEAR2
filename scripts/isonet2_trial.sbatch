@@ -76,9 +76,15 @@ $INTERPRETER -c 'import torch; print("its torch:    ", torch.__version__, "cuda"
 nvidia-smi -L
 
 if [[ -n "${AGAINST:-}" ]]; then
-    "$PY" -c 'import sys; from tomobear.artifacts import ArtifactRegistry; ArtifactRegistry.load(sys.argv[1]).get(sys.argv[2])' \
-        "$PROJECT/artifacts.json" "isonet2_model:$AGAINST" \
-        || { echo "AGAINST: no isonet2_model:$AGAINST in $PROJECT/artifacts.json" >&2; exit 1; }
+    "$PY" - "$PROJECT/artifacts.json" "isonet2_model:$AGAINST" <<'EOF' || exit 1
+import sys
+from pathlib import Path
+from tomobear.artifacts import ArtifactRegistry
+try:
+    ArtifactRegistry.load(Path(sys.argv[1])).get(sys.argv[2])
+except KeyError:
+    sys.exit(f"AGAINST: no {sys.argv[2]} in {sys.argv[1]}")
+EOF
     [[ "$AGAINST" != "$NAME" ]] || { echo "AGAINST names this run itself" >&2; exit 1; }
 fi
 
