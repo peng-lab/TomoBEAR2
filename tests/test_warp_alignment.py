@@ -321,6 +321,70 @@ def test_miss_alignment_refuses_a_registered_label_before_it_runs(project, tmp_p
     assert ran == []
 
 
+def test_a_failed_runs_folder_is_cleared_without_overwrite(project, tmp_path):
+    # A run that failed registered nothing and left its Warp folder; the lane says
+    # to resume from the step, with no --overwrite.
+    registry_path = project / "artifacts.json"
+    registry = ArtifactRegistry.load(registry_path)
+    tomogram = registry.get(f"{NAME}:tomogram:fine:bin4-aretomo")
+    left = alignment_paths(project, NAME, "missalign").warp_folder
+    left.mkdir(parents=True)
+    (left / "stale.xml").write_text("<TiltSeries/>")
+
+    alignment, _ = miss_align(
+        registry,
+        registry_path,
+        _manifest(project),
+        tomogram,
+        project,
+        label="missalign",
+        executable=_fake(tmp_path),
+        iterations=1,
+        stack_binning=2,
+    )
+
+    assert not (left / "stale.xml").exists()
+    assert alignment.parameters["miss_alignment_iterations"] == 1
+
+
+def test_the_backend_runs_from_the_relative_paths_a_lane_gives_it(project, tmp_path, monkeypatch):
+    # A lane runs each step from the clone's root with paths relative to it, and
+    # miss-alignment runs in the alignment's folder (max, job 4252459: it could not
+    # find its config, given as outputs/ryr1-tutorial/alignments/...).
+    _fake(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        [
+            "fine-align-tilt-series",
+            "--manifest",
+            f"project/manifests/{NAME}.json",
+            "--registry",
+            "project/artifacts.json",
+            "--out",
+            "project",
+            "--backend",
+            "miss-alignment",
+            "--variant",
+            "m",
+            "--miss-alignment-executable",
+            "./miss-alignment",
+            "--miss-alignment-from",
+            "bin4-aretomo",
+            "--miss-alignment-iterations",
+            "1",
+            "--miss-alignment-stack-binning",
+            "2",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    alignment = ArtifactRegistry.load(Path("project/artifacts.json")).get(
+        f"{NAME}:alignment:fine:m"
+    )
+    assert alignment.parameters["miss_alignment_executable"] == str(tmp_path / "miss-alignment")
+
+
 @pytest.mark.parametrize("iterations", [0, 5, 8])
 def test_only_the_global_iterations_of_the_schedule_can_run(iterations):
     with pytest.raises(ValueError, match="local 3 x 3 mode"):

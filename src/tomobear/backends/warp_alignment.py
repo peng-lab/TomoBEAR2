@@ -441,16 +441,20 @@ def miss_align(
     paths = alignment_paths(out, name, label)
     if not overwrite:
         refuse_taken(registry, name, label)
-        if paths.warp_folder.exists():
-            raise FileExistsError(f"{paths.warp_folder} exists; pass --overwrite")
     if not executable.is_file():
         raise FileNotFoundError(f"miss-alignment executable not found: {executable}")
+    # It runs in the alignment's folder, so every path it is given is absolute: the
+    # lanes give paths relative to the clone (max, job 4252459: "No such file or
+    # directory" for the config).
+    executable = executable.absolute()
     if paths.warp_folder.exists():
-        # infer aligns every XML in the folder and resumes from what it finds.
+        # Left by a run that registered nothing under the label, as a failed one
+        # does, and so resumable without --overwrite. infer aligns every XML in
+        # the folder and resumes from what it finds, so it starts empty.
         shutil.rmtree(paths.warp_folder)
     export_tomogram(registry_path, tomogram, paths.warp_folder, stack_binning=stack_binning)
     paths.config.write_text(json.dumps(config, indent=2) + "\n")
-    command = infer_command(executable, paths.warp_folder, paths.config)
+    command = infer_command(executable, paths.warp_folder.absolute(), paths.config.absolute())
     result = runner(command, cwd=paths.output_dir, env=dict(os.environ))
     write_command_log(paths.log, (command, result))
     if result.returncode != 0:
