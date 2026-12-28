@@ -1,0 +1,101 @@
+# Lane C', HIV-1 Gag on EMPIAR-10164: gag5-bin8's search again, in the same
+# tomograms, without the membrane mask. The question it serves: does the dilated
+# MemBrain-seg mask drop the Gag at the VLPs' poles, the top views? There the
+# membrane lies across the beam, the missing wedge takes it, MemBrain-seg may not
+# segment it, and the 40 px dilation may not reach the CA layer under it.
+# Unmeasured for the mask (2026-12-21). For the membrane filter after picking it
+# is measured: it drops them (docs/agent/playbook/picking.md, P-11).
+#
+# One change from gag5-bin8.toml: use_segmentation_mask = false, the dilation line
+# gone with it. The score and angle volumes are kept (keep_score_volume), so the
+# cut-off, the count and other masks can be tried on this one search afterwards
+# without a re-match. The count stays gag5-bin8's, twice the 1,800 expected in a
+# tomogram with no floor, now spread over the whole volume: gold and edges take
+# some of it, and top views score lower. If the poles look cut short, the kept
+# volumes give a larger count without a re-match
+# (scripts/reextract_candidates.py --number-of-particles).
+#
+# Run it after gag5-bin8 has made its tomograms: this lane reads the tomograms
+# under gag5-bin8's label ([lane] tomogram_variant), its chain begins at
+# prepare-template, and nothing before picking runs again. Its outputs carry its
+# own label, bin8-nomask; gag5-bin8's picks are not touched. It may run while
+# gag5-bin8's gpu stage does, segmentation to extraction: that stage writes only
+# under bin8, and nothing this lane reads (submit_lanes, since 22 December 2026).
+# mask_vlp_caps.py below needs gag5-bin8's membranes, so it waits for both.
+#
+# The reading is scripts/mask_vlp_caps.py, not a pipeline step:
+#   python scripts/mask_vlp_caps.py --project outputs/hiv5 \
+#       --config configs/lanes/gag5-bin8.toml --unmasked bin8-nomask
+# It reads only this lane's picks, one map and one cut-off: the masked search's
+# cut-off came from noise statistics over another region, so its picks are not
+# comparable one for one. Each pick is inside or outside gag5-bin8's dilated
+# mask; each VLP is a sphere fitted to its segmented membrane; a pick outside the
+# mask on the lattice layer under that sphere, near a pole, ~14 px (7.5-8 nm)
+# from its neighbours, is a Gag hexamer the mask dropped. Its pose is no
+# evidence: at a pole the radial direction is the beam, and pytom's poses of weak
+# matches lean to the beam anyway.
+#
+# The combination "tomograms of another lane" had not run on real data when this
+# was written.
+
+[lane]
+name = "gag-bin8-nomask"
+input = "tomograms"
+# gag5-bin8's [lane] variant: the label of the tomograms and membranes searched.
+tomogram_variant = "bin8"
+variant = "bin8-nomask"
+
+[run]
+# gag5-bin8's project and series.
+project = "outputs/hiv5"
+series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
+
+# Template, search and extraction, one series after another in one job. Picking
+# took 22-37 min a series with the mask (October 2026, unsplit TS_43 36.5 min on
+# the MIG slice, in tomograms 177 and 301 px deep); without it, unmeasured. The
+# 2 x 2 x 1 split skips only pieces with no mask at all, which VLP tomograms are
+# unlikely to have, so the search should take about as long as gag5-bin8's. In
+# gag5-bin8's 500 px tomograms TS_01's masked search had run for 89 min and was
+# not done (job 45345679, 22 December 2026), so five series may pass 8 h: the
+# limit is 16 h, as gag5-bin8's gpu stage (gpu_normal allows a day).
+[[run.stage]]
+name = "gpu"
+from = "prepare-template"
+until = "extract-particles"
+time = "16:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
+          "--cpus-per-task=8", "--mem=64G"]
+
+# [template], [pick] and [extract] as in gag5-bin8.toml; gag-bin8.toml explains
+# each value.
+[template]
+emdb_id = "EMD-2638"
+mask_radius_px = 12
+box_size_px = 28
+low_pass_angstrom = 10.8
+
+[pick]
+particle_diameter_angstrom = 130.0
+extract_particle_diameter_angstrom = 80.0
+expected_particles_per_tomogram = 1800
+tophat_filter = false
+low_pass_angstrom = 20.0
+random_phase_correction = true
+per_tilt_weighting = true
+spectral_whitening = true
+gpu_ids = "0"
+volume_split = "2,2,1"
+# The one change: the whole tomogram is searched. Left out, a lane in another
+# lane's tomograms renders the same; written out because it is the question.
+use_segmentation_mask = false
+# About a GB each for the score and angle volumes per series at 5.4 A/px.
+keep_score_volume = true
+
+[extract]
+box_size_px = 64
+
+[executables]
+pytom_create_template = "$PYTOMO_MP_DIR/pytom_create_template.py"
+pytom_create_mask = "$PYTOMO_MP_DIR/pytom_create_mask.py"
+pytom_match_template = "$PYTOMO_MP_DIR/pytom_match_template.py"
+pytom_extract_candidates = "$PYTOMO_MP_DIR/pytom_extract_candidates.py"

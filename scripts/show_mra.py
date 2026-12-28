@@ -82,6 +82,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from terminal_colors import GREEN, YELLOW, paint, slurm_colour, wanted  # noqa: E402
+
 from tomobear.backends.dynamo_search import angle_list  # noqa: E402
 from tomobear.mra_runs import PARTICLES, PLAN, RunPath, node_folder, run_path  # noqa: E402
 from tomobear.mra_stop import FSC_THRESHOLD, round_spans, shells_of  # noqa: E402
@@ -760,7 +762,16 @@ def _clock(text: Any) -> str:
     return value.strftime("%H:%M" if value.date() == today else "%d %b %H:%M")
 
 
-def headline(status: Status) -> str:
+# A run's state on a terminal: finished green; stopped, wanting a new job, yellow.
+_STATE_COLOUR = {"finished": GREEN, "stopped": YELLOW}
+
+
+def headline(status: Status, color: bool = False) -> str:
+    """The run's state in a few words; with `color`, coloured by it."""
+    return paint(_headline(status), _STATE_COLOUR.get(status.state), color)
+
+
+def _headline(status: Status) -> str:
     if status.state == "finished":
         return (f"finished, {len(status.done)} of {status.planned} iterations"
                 + (f", {len(status.left_out)} left out by early stop" if status.left_out else ""))
@@ -778,7 +789,7 @@ def headline(status: Status) -> str:
     return f"{status.state}; next {where}"
 
 
-def _job_line(job: dict[str, Any] | None) -> str | None:
+def _job_line(job: dict[str, Any] | None, color: bool = False) -> str | None:
     if job is None:
         return None
     if "id" not in job:
@@ -786,15 +797,18 @@ def _job_line(job: dict[str, Any] | None) -> str | None:
     text = f"job {job['id']}" + (f" ({job['name']})" if job.get("name") else "")
     if job.get("state") is None:
         return f"{text}, on the run since {_clock(job.get('since'))}; Slurm not asked"
-    text += f" {job['state']}" + (f" on {job['node']}" if job.get("node") else "")
+    text += (f" {paint(job['state'], slurm_colour(job['state']), color)}"
+             + (f" on {job['node']}" if job.get("node") else ""))
     if job.get("source") == "squeue":
         return text + f", {job.get('elapsed')} of {job.get('limit')}, {job.get('left')} left"
     return (text + f", ran {job.get('elapsed')} of {job.get('limit')}, ended "
             f"{_clock(job.get('end'))}")
 
 
-def render(status: Status) -> list[str]:
-    lines = [f"{status.run}: {headline(status)}"]
+def render(status: Status, color: bool = False) -> list[str]:
+    """The run for a terminal. With `color`: the state, the job's Slurm state and the
+    checks that want a look (W) coloured."""
+    lines = [f"{status.run}: {headline(status, color)}"]
     about = [f"{status.particles:,} particles"] if status.particles is not None else []
     about.append("classes " + " ".join(map(str, status.channels)))
     if status.box:
@@ -804,7 +818,7 @@ def render(status: Status) -> list[str]:
         about.append(f"early stop {status.early_stop.get('criterion')}, patience "
                      f"{status.early_stop.get('patience')}")
     lines.append(", ".join(about))
-    if (job := _job_line(status.job)) is not None:
+    if (job := _job_line(status.job, color)) is not None:
         lines.append(job)
     progress = f"done {len(status.done)} of {status.planned} iterations"
     if status.left_out:
@@ -840,8 +854,9 @@ def render(status: Status) -> list[str]:
     checks = [(f"round {one.number}", check) for one in status.rounds for check in one.checks]
     checks += [("run", check) for check in status.checks]
     lines += ["", "checks"]
-    lines += [f"  {where}  {check.level}  {check.text}" for where, check in checks] \
-        or ["  nothing to flag"]
+    lines += [paint(f"  {where}  {check.level}  {check.text}",
+                    YELLOW if check.level == "W" else None, color)
+              for where, check in checks] or [paint("  nothing to flag", GREEN, color)]
     if status.report:
         lines += ["", f"report  {status.report}"]
     return lines
@@ -921,8 +936,8 @@ def _table(rows: list[list[str]], indent: int = 2) -> list[str]:
             for row in rows]
 
 
-def overview_line(status: Status) -> str:
-    text = f"{Path(status.run).name}  {headline(status)}"
+def overview_line(status: Status, color: bool = False) -> str:
+    text = f"{Path(status.run).name}  {headline(status, color)}"
     last = status.iterations[status.done[-1] - 1].result if status.done else None
     if last is not None and last.changed is not None and last.classes:
         text += f"; changed {100 * last.changed / sum(last.classes.values()):.1f}% in the last"
@@ -936,7 +951,8 @@ def overview_line(status: Status) -> str:
     warnings = sum(check.level == "W" for one in status.rounds for check in one.checks)
     warnings += sum(check.level == "W" for check in status.checks)
     if warnings:
-        text += f"; {warnings} warning" + ("s" if warnings > 1 else "")
+        text += "; " + paint(f"{warnings} warning" + ("s" if warnings > 1 else ""), YELLOW,
+                             color)
     return text
 
 
@@ -986,12 +1002,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if others:
                 print(f"the runs in {run.parent}:")
                 for other in others:
-                    print(f"  {overview_line(read_status(other, slurm=slurm, results='last'))}")
+                    one = read_status(other, slurm=slurm, results="last")
+                    print(f"  {overview_line(one, wanted())}")
             return 1
         target = run
     if (target / PLAN).is_file():
         status = read_status(target, slurm=slurm)
-        print(json.dumps(_jsonable(status), indent=1) if args.json else "\n".join(render(status)))
+        print(json.dumps(_jsonable(status), indent=1) if args.json
+              else "\n".join(render(status, wanted())))
         return 0
     runs = runs_in(target) if target.is_dir() else []
     if not runs:
@@ -1003,7 +1021,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     print(f"{len(runs)} MRA run{'s' if len(runs) > 1 else ''} in {runs[0].parent}")
     for one in statuses:
-        print(f"  {overview_line(one)}")
+        print(f"  {overview_line(one, wanted())}")
     print(f"one in detail: python3 scripts/show_mra.py {runs[0].parent}/<name>")
     return 0
 

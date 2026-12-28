@@ -664,6 +664,74 @@ def test_picks_searched_without_a_membrane_are_refused(tmp_path: Path) -> None:
     assert "no membrane" in result.output
 
 
+def _imod_dir() -> Path | None:
+    import shutil
+
+    found = shutil.which("point2model")
+    if found:
+        return Path(found).parent.parent
+    bundled = Path("/Applications/IMOD")
+    return bundled if (bundled / "bin" / "point2model").is_file() else None
+
+
+@pytest.mark.skipif(_imod_dir() is None, reason="IMOD's point2model is not installed")
+def test_picks_of_a_lane_in_another_lanes_tomograms_are_shown_without_its_membranes(
+    tmp_path: Path,
+) -> None:
+    """gag-bin8-nomask searched gag5-bin8's bin8 tomograms with no mask, and
+    visualize-picks stopped on "no segmentation for TS_01 with variant
+    'bin8-nomask'" (job 45355787, Munich, 22 December 2026): the membranes were
+    the other lane's. The view leaves them out; a masked search still refuses."""
+
+    registry_path, manifest_path = _series_registry(tmp_path)
+    registry = ArtifactRegistry.load(registry_path)
+    manifest = TiltSeriesManifest.model_validate_json(manifest_path.read_text())
+    tomogram = registry.get("TS_TEST:tomogram:fine:bin8")
+    segmentation = registry.get("TS_TEST:segmentation:full:membrain-seg:bin8")
+    star = tmp_path / "picks" / "TS_TEST_full_pytom-match-pick_bin8-nomask_particles.star"
+    _write_picks_star(star)
+    registry.add(
+        Artifact(
+            id="TS_TEST:picks:full:pytom-match-pick:bin8-nomask",
+            kind=ArtifactKind.PICKS,
+            path=star,
+            parent_ids=[tomogram.id],
+            shape=(len(_PICKS),),
+            pixel_spacing_angstrom=1.0,
+            variant="bin8-nomask",
+            parameters={
+                "backend": "pytom-match-pick",
+                "tilt_series_id": "TS_TEST",
+                "tomogram_branch": "full",
+                "input_tomogram_id": tomogram.id,
+                "segmentation_id": None,
+            },
+        )
+    )
+    registry.commit(registry_path)
+
+    with pytest.raises(typer.BadParameter, match="no segmentation for TS_TEST"):
+        cli._optional_segmentation_artifact(registry, manifest, variant="bin8-nomask")
+    assert cli._segmentation_to_show(registry, manifest, variant="bin8-nomask") is None
+    assert cli._segmentation_to_show(registry, manifest, variant="bin8") == segmentation
+    report = cli._report_artifacts(registry, manifest, variant="bin8-nomask")
+    assert report.segmentation is None
+    assert report.tomogram == tomogram
+    assert not [problem for problem in report.problems if problem.startswith("membranes")]
+
+    def show(variant: str) -> str:
+        result = CliRunner().invoke(cli.app, [
+            "visualize-picks", "--manifest", str(manifest_path), "--registry",
+            str(registry_path), "--out", str(tmp_path / variant), "--variant", variant,
+            "--sphere-radius-px", "3", "--imod-dir", str(_imod_dir()),
+        ])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    assert "wrote segmentation" not in show("bin8-nomask")
+    assert "wrote segmentation" in show("bin8")
+
+
 def test_extraction_cuts_the_filtered_picks_into_the_lane_s_particles(
     project: Path,  # noqa: F811
 ) -> None:

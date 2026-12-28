@@ -19,6 +19,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from terminal_colors import GREEN, RED, YELLOW, paint, wanted, yellow
+
+# A QC status on a terminal; a status not listed here is plain.
+_STATUS_COLOUR = {"pass": GREEN, "warning": YELLOW, "fail": RED}
+
 # Printed on their own line by the artifact table, so not repeated in QC blocks.
 _QC_SKIP = frozenset({"schema_version", "tilt_series_id", "backend", "status", "warnings"})
 _NUMERIC = (int, float)
@@ -146,9 +151,10 @@ def print_qc(label: str, path: Path) -> None:
         return
     status = document.get("status", "-")
     print(f"\n{label}")
-    print(f"  {'status':<44} {status}")
+    color = wanted()
+    print(f"  {'status':<44} {paint(str(status), _STATUS_COLOUR.get(status), color)}")
     for warning in document.get("warnings") or []:
-        print(f"  {'warning':<44} {warning}")
+        print(paint(f"  {'warning':<44} {warning}", YELLOW, color))
     for key, value in document.items():
         if key in _QC_SKIP:
             continue
@@ -318,7 +324,7 @@ def main() -> int:
                 f"raw apix {manifest.get('raw_pixel_spacing_angstrom')}"
             )
         for note in manifest.get("notes") or []:
-            print(f"  note: {note}")
+            print(yellow(f"  note: {note}"))
         print()
 
     print_artifacts(artifacts)

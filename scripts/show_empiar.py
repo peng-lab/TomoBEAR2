@@ -45,6 +45,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urljoin
 
+from terminal_colors import GREEN, RED, YELLOW, paint, wanted
+
 from tomobear.empiar import (
     DEFAULT_EMPIAR_10164_LAYOUT,
     DEFAULT_EMPIAR_ID,
@@ -469,14 +471,16 @@ def entry_lines(report: dict[str, Any]) -> list[str]:
     return lines
 
 
-def render(report: dict[str, Any]) -> str:
+def render(report: dict[str, Any], color: bool = False) -> str:
+    """The entry for a terminal. With `color`: refusals and unreadable folders red,
+    warnings yellow, accepted series green."""
     out = entry_lines(report)
     if report["check"] is None:
         out.append("")
         for folder in report["folders"]:
             name = "data/" + (folder["path"] + "/" if folder["path"] else "")
             if folder["error"]:
-                out.append(f"{name}: {folder['error']}")
+                out.append(paint(f"{name}: {folder['error']}", RED, color))
                 continue
             parts = []
             if folder["folders"]:
@@ -504,13 +508,14 @@ def render(report: dict[str, Any]) -> str:
     out.append("")
     for row in check["series"]:
         if row["refusal"]:
-            out.append(f"{row['series']}: REFUSED: {row['refusal']}")
+            out.append(paint(f"{row['series']}: REFUSED: {row['refusal']}", RED, color))
             continue
         taken = "; ".join(
             f"{folder}/: " + ", ".join(f"{n} {suffix}" for suffix, n in entry["files"].items())
             for folder, entry in row["folders"].items()
         )
-        out.append(f"{row['series']}: {taken}, {size_text(row['size_bytes'])}, {row['verdict']}")
+        verdict = paint(row["verdict"], GREEN if row["verdict"] == "accepted" else RED, color)
+        out.append(f"{row['series']}: {taken}, {size_text(row['size_bytes'])}, {verdict}")
         mdoc = row["mdoc"]
         if "tilts" in mdoc and "missing_count" in mdoc:
             line = f"    mdoc {mdoc['file']}: {mdoc['tilts']} tilts; the layout takes " \
@@ -527,7 +532,7 @@ def render(report: dict[str, Any]) -> str:
         elif mdoc.get("note"):
             out.append(f"    {mdoc['note']}")
     if check.get("shared_refusal"):
-        out.append(f"shared: REFUSED: {check['shared_refusal']}")
+        out.append(paint(f"shared: REFUSED: {check['shared_refusal']}", RED, color))
     for folder, entry in check["shared"].items():
         files = ", ".join(f"{n} {suffix}" for suffix, n in entry["files"].items())
         out.append(f"once for all series, {folder}/: {files}, {size_text(entry['size_bytes'])}")
@@ -536,7 +541,7 @@ def render(report: dict[str, Any]) -> str:
                    "every series asked for")
     out.append(f"In all: {size_text(check['size_bytes'])}, as the listings show sizes (rounded)")
     for warning in check["warnings"]:
-        out.append(f"Warning: {warning}")
+        out.append(paint(f"Warning: {warning}", YELLOW, color))
     if report["command"]:
         out += ["", "The download, once the person has said yes (it resumes when run again):",
                 f"  {report['command']}"]
@@ -586,7 +591,8 @@ def main(argv: list[str] | None = None, reader: Reader | None = None) -> int:
     except ValueError as exc:  # a layout the loader refuses
         print(str(exc), file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=2, default=str) if args.json else render(report))
+    print(json.dumps(report, indent=2, default=str) if args.json
+          else render(report, wanted()))
     return int(report["exit"])
 
 

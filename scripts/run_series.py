@@ -298,6 +298,7 @@ LANE_KEYS: dict[str, frozenset[str]] = {
         "cut_off", "tophat_filter", "low_pass_angstrom", "random_phase_correction",
         "ctf_weighting", "per_tilt_weighting", "spectral_whitening", "gpu_ids",
         "volume_split", "use_segmentation_mask", "segmentation_mask_dilation_px",
+        "keep_score_volume",
     }),
     # filter-picks' options, one key each; present, the picks are narrowed by their
     # distance and orientation to the membrane before extraction.
@@ -1153,6 +1154,9 @@ def _picking_steps(
              *flag("pytom-spectral-whitening", pick.get("spectral_whitening")),
              *flag("pytom-gpu-ids", pick["gpu_ids"]),
              *flag("pytom-volume-split", pick.get("volume_split")),
+             # Left out: off. The score and angle volumes beside the picks, so that a
+             # cut-off, an exclusion distance or a mask is tried again without a re-match.
+             *flag("pytom-keep-score-volume", pick.get("keep_score_volume")),
              *([] if mask is None else [
                  "--use-segmentation-mask" if mask else "--no-use-segmentation-mask"
              ]),

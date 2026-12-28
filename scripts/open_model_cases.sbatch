@@ -67,14 +67,24 @@
 # Then put the service's key in a file only you can read, which keeps it out of
 # the command line, its history and the job's environment (Slurm can store a
 # job's environment with its accounting record), and submit, here for
-# Blablador's GLM-5.3-Flash (a key is a Personal Access Token of Helmholtz
-# Codebase with the read_user scope; the model IDs are in the service's /v1/models):
+# Blablador's GLM-5.3-Flash (a key is a token from Blablador's token generator,
+# shown once, beginning blablador-: its user guide is at
+# helmholtzai-fzj.github.io/blablador-token-generator/user-guide; in November a
+# Personal Access Token of Helmholtz Codebase with the read_user scope served;
+# the model IDs are in the service's /v1/models):
 #
 #     read -rs key && (umask 077; printf '%s\n' "$key" > ~/.blablador_key); unset key
 #     sbatch -p normal --mem=16G --export=ALL,MODEL=glm-5.3-flash,\
 #     API_BASE=https://api.blablador.fz-juelich.de/v1,\
 #     API_MODEL=hosted_vllm/alias-glm-5.3-flash,API_KEY_FILE=$HOME/.blablador_key,\
 #     LITELLM=<folder>/litellm-venv/bin/litellm scripts/open_model_cases.sbatch
+#
+# Without Slurm, as on a laptop, run it with bash and set the two Slurm variables
+# it reads: SLURM_SUBMIT_DIR, the clone's root, and SLURM_JOB_ID, any number,
+# which names OUT and picks the proxy's port (20000 + the number mod 20000):
+#
+#     SLURM_SUBMIT_DIR=$PWD SLURM_JOB_ID=1 MODEL=... API_BASE=... \
+#     bash scripts/open_model_cases.sbatch
 #
 # MODEL is the name the client asks for and the batch records; API_MODEL is the
 # model as LiteLLM names it, provider first. hosted_vllm/ sends the client's

@@ -259,6 +259,7 @@ defaults, `example.toml`). "Unset" means the key is left out of the config.
 | `[pick] ctf_weighting, extract_particle_diameter_angstrom` | rule | unset: the code's defaults |
 | `[pick] min_separation_angstrom` | person | unset: off, pytom's picks as they are, half an extraction diameter apart; duplicates are removed after alignment, in RELION or the RELION export. Set (of two picks closer than this, the lower-scoring one goes) only when the person asks, knowing it drops real neighbours as well: one diameter dropped 43% of RyR1's picks |
 | `[pick] volume_split` | rule | unset, unless picking runs out of GPU memory, as `example.toml` says |
+| `[pick] keep_score_volume` | person | unset: off. Only when the person asks to try cut-offs or masks on the search again without re-matching; about a GB each for the score and angle volumes per series at bin8 |
 | `[pick] use_segmentation_mask, segmentation_mask_dilation_px` | person | question 4 |
 | `[membrane_filter] max_distance_angstrom` | person | no section unless the person asks for the filter after question 4a's warning. Then question 4, in Å: the same reach as the dilation, measured as a distance rather than a box. Needs `[pick] use_segmentation_mask = true` |
 | `[membrane_filter] normal_angle_deg` | person, rule | question 4a, once the person asked for the filter: 0 for a particle that crosses the membrane or lies in a layer on it; unset for one that only sits near membranes |

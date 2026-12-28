@@ -819,7 +819,7 @@ def export_series(
         sources.raw_stack.path,
         stack,
         binning=stack_binning,
-        pixel_spacing_angstrom=stack_px,
+        source_pixel_spacing_angstrom=raw_px,  # the writer bins it: stack_px here gave raw x b^2
         section_indices=[index_by_z[t.z_value] for t in transforms],
     )
     with mrcfile.open(stack, permissive=True, header_only=True) as header:

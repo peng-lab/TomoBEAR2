@@ -47,6 +47,27 @@ def paint(text: str, colour: str | None, on: bool = True) -> str:
     return f"\033[{colour}m{text}\033[0m"
 
 
+def padded(text: str, width: int, colour: str | None, on: bool = True,
+           right: bool = False) -> str:
+    """`text` padded to `width` as ljust pads it (rjust with `right`), with the colour on
+    the text alone: a table's columns line up with colour as without."""
+    pad = " " * max(width - len(text), 0)
+    painted = paint(text, colour, on)
+    return pad + painted if right else painted + pad
+
+
+# Slurm states of a job that did not end well; CANCELLED comes as "CANCELLED by <uid>".
+_SLURM_BAD = ("FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "CANCELLED", "BOOT_FAIL",
+              "DEADLINE", "PREEMPTED")
+
+
+def slurm_colour(state: str) -> str | None:
+    """A job's Slurm state: red when it ended badly, green when it completed."""
+    if state.startswith(_SLURM_BAD):
+        return RED
+    return GREEN if state == "COMPLETED" else None
+
+
 def red(text: str, stream: TextIO | None = None) -> str:
     """A refusal or a failure, for `stream` (standard output when None)."""
     return paint(text, RED, wanted(stream))

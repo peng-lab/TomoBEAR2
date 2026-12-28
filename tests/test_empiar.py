@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -11,6 +14,7 @@ import pytest
 
 from tomobear.empiar import (
     DEFAULT_EMPIAR_10164_LAYOUT,
+    DEFAULT_TIMEOUT_S,
     DatasetLayout,
     DownloadGaveUp,
     FetchGroup,
@@ -23,6 +27,7 @@ from tomobear.empiar import (
     empiar_base_url,
     extract_listing_hrefs,
     load_dataset_layout,
+    read_text_url,
     select_group_files,
 )
 from tomobear.mrc_validation import IncompleteMrcError
@@ -425,7 +430,7 @@ def test_a_download_shorter_than_announced_is_kept_as_partial(
 ) -> None:
     destination = tmp_path / "movie.eer"
     response = _FakeResponse(b"x" * 60, headers={"Content-Length": "100"})
-    monkeypatch.setattr("tomobear.empiar.urlopen", lambda request: response)
+    monkeypatch.setattr("tomobear.empiar.urlopen", lambda request, timeout: response)
 
     with pytest.raises(IncompleteDownloadError, match="announced 100 bytes and 60 arrived"):
         download_file("https://example.test/movie.eer", destination)
@@ -441,7 +446,7 @@ def test_a_resumed_download_is_checked_against_the_whole_size(
     destination = tmp_path / "gain.gain"
     destination.with_suffix(".gain.part").write_bytes(b"a" * 60)
 
-    def fake_urlopen(request: Request) -> _FakeResponse:
+    def fake_urlopen(request: Request, timeout: float) -> _FakeResponse:
         assert request.get_header("Range") == "bytes=60-"
         return _FakeResponse(
             b"b" * 40,
@@ -464,7 +469,7 @@ def test_a_restarted_download_is_held_to_the_whole_files_length(
     destination = tmp_path / "movie.eer"
     destination.with_suffix(".eer.part").write_bytes(b"a" * 60)
     response = _FakeResponse(b"c" * 100, status=200, headers={"Content-Length": "100"})
-    monkeypatch.setattr("tomobear.empiar.urlopen", lambda request: response)
+    monkeypatch.setattr("tomobear.empiar.urlopen", lambda request, timeout: response)
 
     download_file("https://example.test/movie.eer", destination)
 
@@ -473,14 +478,16 @@ def test_a_restarted_download_is_held_to_the_whole_files_length(
 
 class _Server:
     """Answers each request with the next of `answers`: an exception to raise, or a
-    _FakeResponse; records the Range header of every request."""
+    _FakeResponse; records the Range header and timeout of every request."""
 
     def __init__(self, *answers: object) -> None:
         self.answers = list(answers)
         self.ranges: list[str | None] = []
+        self.timeouts: list[float] = []
 
-    def __call__(self, request: Request) -> object:
+    def __call__(self, request: Request, timeout: float) -> object:
         self.ranges.append(request.get_header("Range"))
+        self.timeouts.append(timeout)
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -512,6 +519,7 @@ def test_a_403_is_waited_out_and_the_file_completes(
     assert (tmp_path / "frames/movie.eer").read_bytes() == b"x" * 100
     assert waits == [30.0, 60.0]
     assert "HTTP 403 Forbidden: https://example.test/movie.eer; retry 1 of 5 in 30 s" in messages
+    assert server.timeouts == [DEFAULT_TIMEOUT_S] * 3
 
 
 def test_a_dropped_transfer_resumes_where_it_stopped(
@@ -640,7 +648,7 @@ def test_the_command_says_how_to_resume_when_it_gives_up(
 
     layout = tmp_path / "layout.yaml"
     layout.write_text("groups:\n  - remote_dir: g\n    file_pattern: '*.gain'\n    shared: true\n")
-    monkeypatch.setattr("tomobear.empiar.read_text_url", lambda url: GAIN_LISTING)
+    monkeypatch.setattr("tomobear.empiar.read_text_url", lambda url, timeout_s: GAIN_LISTING)
     monkeypatch.setattr("tomobear.empiar.urlopen", _Server(_http_error(403)))
 
     result = CliRunner().invoke(
@@ -654,6 +662,147 @@ def test_the_command_says_how_to_resume_when_it_gives_up(
     assert "run the same command again" in result.output
 
 
+class _LocalServer:
+    """A real HTTP server on 127.0.0.1 for what a fake urlopen cannot show.
+
+    Each GET takes the next of `answers`: status, headers, body, and whether to
+    go quiet after the body, holding the connection open without a byte more
+    until the test ends (at most QUIET_S). Records each request's Range header.
+    """
+
+    QUIET_S = 5.0
+
+    def __init__(self) -> None:
+        self.answers: list[tuple[int, dict[str, str], bytes, bool]] = []
+        self.ranges: list[str | None] = []
+        self.release = threading.Event()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                owner.ranges.append(self.headers.get("Range"))
+                status, headers, body, quiet = owner.answers.pop(0)
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                if quiet:
+                    owner.release.wait(owner.QUIET_S)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def local_server() -> Iterator[_LocalServer]:
+    server = _LocalServer()
+    yield server
+    server.close()
+
+
+def test_a_transfer_that_goes_quiet_is_retried_and_resumes(
+    tmp_path: Path, local_server: _LocalServer
+) -> None:
+    # 60 of 100 bytes, then nothing on a connection left open: a stalled
+    # download as the client sees it. Without a timeout it waits for ever.
+    local_server.answers = [
+        (200, {"Content-Length": "100"}, b"a" * 60, True),
+        (206, {"Content-Range": "bytes 60-99/100", "Content-Length": "40"}, b"b" * 40, False),
+    ]
+    messages: list[str] = []
+    remote = RemoteFile(url=local_server.url + "m.eer", relative_path=Path("m.eer"))
+
+    download_files(
+        [remote],
+        output_root=tmp_path,
+        chunk_size=10,
+        timeout_s=0.5,
+        progress=messages.append,
+        sleep=lambda wait: None,
+    )
+
+    assert (tmp_path / "m.eer").read_bytes() == b"a" * 60 + b"b" * 40
+    assert local_server.ranges == [None, "bytes=60-"]
+    assert any(message.startswith("connection went quiet") for message in messages), messages
+
+
+def test_a_listing_that_goes_quiet_is_fetched_again(local_server: _LocalServer) -> None:
+    local_server.answers = [
+        (200, {"Content-Type": "text/html"}, b"", True),
+        (200, {"Content-Type": "text/html"}, GAIN_LISTING.encode(), False),
+    ]
+    layout = DatasetLayout(
+        groups=(FetchGroup(remote_dir="g", file_pattern="*.gain", shared=True),)
+    )
+    messages: list[str] = []
+
+    files = build_empiar_file_list(
+        "11830",
+        ["S1"],
+        layout,
+        base_url=local_server.url,
+        timeout_s=0.5,
+        progress=messages.append,
+        sleep=lambda wait: None,
+    )
+
+    assert [file.relative_path.name for file in files] == ["20230807_182744_EER_GainReference.gain"]
+    assert len(local_server.ranges) == 2
+    assert any(message.startswith("connection went quiet") for message in messages), messages
+
+
+def test_the_command_gives_its_timeout_to_listings_and_downloads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typer.testing import CliRunner
+
+    from tomobear import cli
+
+    layout = tmp_path / "layout.yaml"
+    layout.write_text("groups:\n  - remote_dir: g\n    file_pattern: '*.gain'\n    shared: true\n")
+    listing_timeouts: list[float] = []
+
+    def listing(url: str, timeout_s: float) -> str:
+        listing_timeouts.append(timeout_s)
+        return GAIN_LISTING
+
+    monkeypatch.setattr("tomobear.empiar.read_text_url", listing)
+    server = _Server(_FakeResponse(b"x" * 10, headers={"Content-Length": "10"}))
+    monkeypatch.setattr("tomobear.empiar.urlopen", server)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["download-empiar", "--out", str(tmp_path / "out"), "--empiar-id", "11830",
+         "--tilt-series", "S1", "--layout", str(layout), "--timeout", "7"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert listing_timeouts == [7.0]
+    assert server.timeouts == [7.0]
+
+
+@pytest.mark.parametrize("timeout_s", [0.0, -1.0, float("nan")])
+def test_a_timeout_that_never_fires_or_fires_at_once_is_refused(
+    tmp_path: Path, timeout_s: float
+) -> None:
+    with pytest.raises(ValueError, match="more than 0 seconds"):
+        download_file("https://example.test/m.eer", tmp_path / "m.eer", timeout_s=timeout_s)
+    with pytest.raises(ValueError, match="more than 0 seconds"):
+        read_text_url("https://example.test/", timeout_s=timeout_s)
+
+
 def test_download_file_keeps_incomplete_mrc_as_partial(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -663,7 +812,7 @@ def test_download_file_keeps_incomplete_mrc_as_partial(
     incomplete_response = _FakeResponse(complete_mrc[:-4])
     monkeypatch.setattr(
         "tomobear.empiar.urlopen",
-        lambda request: incomplete_response,
+        lambda request, timeout: incomplete_response,
     )
 
     with pytest.raises(IncompleteMrcError, match="incomplete MRC file"):
@@ -682,7 +831,7 @@ def test_download_file_resumes_incomplete_existing_mrc(
     resume_at = len(complete_mrc) // 2
     destination.write_bytes(complete_mrc[:resume_at])
 
-    def fake_urlopen(request: Request) -> _FakeResponse:
+    def fake_urlopen(request: Request, timeout: float) -> _FakeResponse:
         assert request.get_header("Range") == f"bytes={resume_at}-"
         return _FakeResponse(complete_mrc[resume_at:], status=206)
 

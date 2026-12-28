@@ -120,8 +120,11 @@ install again.
 Not refused: an MRA run beside an MRA job of another run, and, since 3 December
 2026, steps that all write under labels of their own (a branch from its own
 alignment on) beside an MRA job whose particles neither carry those labels nor
-descend from them, either way round. The dry run lists such a job under `not
-waiting for these jobs`.
+descend from them, either way round. Since 22 December 2026, also a lane that
+picks in another lane's tomograms (`[lane] tomogram_variant`) beside that lane's
+steps from its tomograms on, either way round, unless they segment the membranes
+its search is kept to. The dry run lists such a job under `not waiting for these
+jobs`.
 
 **What to try:** wait for that job, or cancel it if it should not run. Then run
 the dry run again. `squeue --me` lists your jobs.

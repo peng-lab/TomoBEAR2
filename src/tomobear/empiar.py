@@ -32,6 +32,13 @@ _LAYOUT_GROUP_KEYS = ("remote_dir", "file_pattern", "local_dir", "shared")
 DEFAULT_RETRIES = 5
 DEFAULT_RETRY_WAIT_S = 30.0
 MAX_RETRY_WAIT_S = 600.0
+# A server can also go quiet without closing the connection, and without a
+# timeout such a connection is waited on for ever. On 21 December 2026 a
+# download in Munich stopped partway through a frame, and a run started again
+# an hour later wrote nothing while its process ran on (the sockets were not
+# looked at). A connection that brings nothing for DEFAULT_TIMEOUT_S counts as
+# dropped, and is retried and resumed as one.
+DEFAULT_TIMEOUT_S = 60.0
 # 403 is among them because EBI's came and went; a 404 is a wrong path, and
 # waiting does not mend it.
 _TRANSIENT_HTTP_CODES = frozenset({403, 408, 425, 429, 500, 502, 503, 504})
@@ -212,6 +219,7 @@ def build_empiar_file_list(
     listing_reader: Callable[[str], str] | None = None,
     retries: int = DEFAULT_RETRIES,
     retry_wait_s: float = DEFAULT_RETRY_WAIT_S,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
     progress: Callable[[str], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[RemoteFile]:
@@ -228,7 +236,8 @@ def build_empiar_file_list(
     `%5b...%5d`, and an mdoc's `SubFramePath` names the file with brackets.
     Two remote files bound for the same local path are refused, since the
     second would otherwise be skipped as already downloaded. A listing that
-    fails for a passing reason is fetched again, as `download_files` does.
+    fails for a passing reason, or brings nothing for `timeout_s`, is fetched
+    again, as `download_files` does.
     """
 
     requested = tuple(tilt_series)
@@ -236,7 +245,11 @@ def build_empiar_file_list(
         raise ValueError("at least one tilt-series id is required")
 
     resolved_base_url = base_url if base_url is not None else empiar_base_url(empiar_id)
-    read = listing_reader or read_text_url
+
+    def read(url: str) -> str:
+        if listing_reader is not None:
+            return listing_reader(url)
+        return read_text_url(url, timeout_s=timeout_s)
 
     def reader(url: str) -> str:
         return call_with_retries(
@@ -351,13 +364,15 @@ def download_files(
     progress: Callable[[str], None] | None = None,
     retries: int = DEFAULT_RETRIES,
     retry_wait_s: float = DEFAULT_RETRY_WAIT_S,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Download files with `.part` resume support, retrying passing failures.
 
     A retry resumes from the `.part` the failed attempt left. `overwrite`
     applies to the first attempt only: a retry must not throw away what that
-    same run has just fetched.
+    same run has just fetched. A connection that brings nothing for
+    `timeout_s` fails as a dropped one does.
     """
 
     for remote_file in files:
@@ -372,6 +387,7 @@ def download_files(
                 overwrite=overwrite and attempt == 0,
                 chunk_size=chunk_size,
                 progress=progress,
+                timeout_s=timeout_s,
             )
 
         call_with_retries(
@@ -443,6 +459,8 @@ def _failure_reason(exc: BaseException) -> str:
         return f"server not reached ({exc.reason})"
     if isinstance(exc, (IncompleteDownloadError, IncompleteMrcError)):
         return "transfer stopped early"
+    if isinstance(exc, TimeoutError):
+        return f"connection went quiet ({exc})"
     return f"{type(exc).__name__}: {exc}"
 
 
@@ -464,9 +482,16 @@ def download_file(
     overwrite: bool = False,
     chunk_size: int = 8 * 1024 * 1024,
     progress: Callable[[str], None] | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> None:
-    """Download one file, resuming from `destination.part` when present."""
+    """Download one file, resuming from `destination.part` when present.
 
+    Connecting, or waiting for any next piece of the answer, gives up after
+    `timeout_s` with TimeoutError (URLError while connecting); what arrived
+    stays in the `.part`.
+    """
+
+    _check_timeout(timeout_s)
     if destination.exists() and not overwrite:
         if destination.suffix.lower() != ".mrc":
             _emit(progress, f"skip existing {destination}")
@@ -504,7 +529,7 @@ def download_file(
 
     expected_size: int | None = None
     try:
-        with urlopen(request) as response:
+        with urlopen(request, timeout=timeout_s) as response:
             if resume_at and getattr(response, "status", None) != 206:
                 partial.unlink(missing_ok=True)
                 mode = "wb"
@@ -557,10 +582,20 @@ def _announced_size(response: Any, resume_at: int) -> int | None:
     return None
 
 
-def read_text_url(url: str) -> str:
-    with urlopen(url) as response:
+def read_text_url(url: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> str:
+    """The page at `url`; a server that brings nothing for `timeout_s` fails it."""
+
+    _check_timeout(timeout_s)
+    with urlopen(url, timeout=timeout_s) as response:
         text: str = response.read().decode("utf-8", errors="replace")
         return text
+
+
+def _check_timeout(timeout_s: float) -> None:
+    # urlopen takes 0 as a socket that never waits, and None as one that waits
+    # for ever: neither is a timeout.
+    if not timeout_s > 0:
+        raise ValueError(f"timeout must be more than 0 seconds, not {timeout_s}")
 
 
 def _emit(progress: Callable[[str], None] | None, message: str) -> None:

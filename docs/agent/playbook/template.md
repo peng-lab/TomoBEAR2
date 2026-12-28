@@ -204,19 +204,31 @@ published map.
 
 ### T-6. The EMDB map is not cached on the job's node
 
-**Kind:** warning, then crash · **Evidence:** code
+**Kind:** refused by the dry run; in a job, warning, then crash · **Evidence:**
+seen in Munich, job 45340537, 22 December 2026
 
 **Error text** (preflight): `warning: EMD-<id> not cached in <project>/emdb-cache;
 prepare-template will try to download it, which needs outbound access from this
 node`
 
+**Error text** (dry run, `scripts/submit_lanes.py`): `[template] emdb_id =
+"EMD-<id>": no map at <project>/emdb-cache/emd_<id>.map, so prepare-template
+would download it in the job, ...`
+
 **Causes, common to rare:**
-1. The first run of a template, on a compute node without internet access.
+1. The first run of a template in a project. prepare-template downloads the map
+   once, without a retry, and EBI's file server refuses connections now and then:
+   on 22 December 2026 it refused job 45340537 after the queue wait and the
+   segmentation, and within the hour the Munich submit node and a laptop too.
+2. A compute node without internet access. Not seen yet.
 
-**What to try:** put the map at `<project>/emdb-cache/emd_<id>.map` from a
-machine that can download it, before submitting.
+**What to try:** fetch the map on the submit node, from the repo root, and run it
+again if EBI refuses: `python3 scripts/show_emdb.py measure EMD-<id> --cache
+<project>/emdb-cache`. Or copy `emd_<id>.map` from another project's
+`emdb-cache`. A submission that would run prepare-template without it is refused.
 
-**Source:** `scripts/lane.sbatch`.
+**Source:** `scripts/lane.sbatch`, `scripts/submit_lanes.py`
+(`emdb_cache_problems`).
 
 ### T-7. The map's file states no pixel size
 

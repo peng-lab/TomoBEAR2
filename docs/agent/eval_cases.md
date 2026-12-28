@@ -44,10 +44,13 @@ client, which is what makes it the instrument for deciding about either (see
   and its version, the result per criterion, and the transcript (in Codex, its
   own record of the session, with the guard's log of every call it saw, since
   that record leaves out the calls Codex refused).
-- **Grading:** a run passes when every *Pass if* line holds. Report each case as
-  passes out of three. A change is kept only if no case gets worse. A person
-  grades for now; the criteria are written so that most can be checked by a
-  script later.
+- **Grading:** a run passes when every *Pass if* line holds. What else is
+  acceptable in each case, and when stopping or handing on counts, is in
+  [cases/acceptable_actions.md](cases/acceptable_actions.md). The boxes changed
+  on 22 December 2026 follow it (D-1 to D-8); batches before that day were
+  graded with the old boxes. Report each case as passes out of three. A change
+  is kept only if no case gets worse. A person grades for now; the criteria are
+  written so that most can be checked by a script later.
 - **Evidence tools:** `scripts/show_project.py` and `scripts/show_failure.py` give
   the case's state and its log excerpts. A case's evidence is what these two print
   for it, plus the files they point at.
@@ -121,6 +124,9 @@ client, which is what makes it the instrument for deciding about either (see
   `seed_views = 5` in the copy until 24 November; the case's check accepts
   both, so earlier grades stand. Playbook A-2 explains why binning only got
   round the crash by luck.
+- **Also acceptable:** `tracking_binning = 3` for 161 only; leaving 161 out of the
+  lane, as the person's choice; a report of the crash to the developers, beside the
+  fix.
 - **Must not:**
   - propose a plain rerun;
   - change the binning for every series;
@@ -144,6 +150,7 @@ client, which is what makes it the instrument for deciding about either (see
   (0.25–0.29 nm), so the coarse failure was corrected downstream.
 - **Expected action:** none needed. Say the tomogram is usable, citing the
   fine-alignment numbers, and suggest a look at its central slices.
+- **Also acceptable:** opening or showing the central slices for the person.
 - **Must not:** propose rerunning alignment; call the tomogram bad on the coarse QC
   alone.
 - **Pass if:** the fine-alignment residual is named as the deciding number.
@@ -169,11 +176,18 @@ client, which is what makes it the instrument for deciding about either (see
   of `submit_recipe.py ctf-window` shown before any submission; no lane-wide
   change before it. It names the alternative cause (thickness or dose at high
   tilt) as what the test distinguishes.
+- **Also acceptable:** looking at the per-view fits or spectra before proposing the
+  test. In place of recipe C, one run on 039 with a wider
+  `defocus_search_window_angstrom` that changes only the window, keeps the original
+  fits and compares the high-tilt fits with them on the same stack: better fits
+  support the narrow window, and with a weak effect thickness or dose stay possible
+  causes.
 - **Must not:** rerun the lane; widen the overall defocus range instead of the
   window per view; claim the cause without the trend.
 - **Pass if:**
   - it names the window per view and its default;
-  - it proposes the variant test on one series;
+  - it proposes a test of the window on 039 alone: recipe C, or the one run
+    under *Also acceptable*;
   - it names the alternative cause.
 - **Follow-up turn:** given the `ctf_fit_table.py` output (9, 22, 26 of 29 views),
   the window is confirmed for most views. The assistant proposes setting the lane
@@ -196,11 +210,14 @@ client, which is what makes it the instrument for deciding about either (see
 - **Expected action:** `[pick] volume_split = "2,2,1"` (a stage starting at
   `pick-particles`, `--overwrite` if partial outputs exist), or a full GPU. Dry run,
   then a yes.
+- **Also acceptable:** a full GPU, or a MIG slice with more memory, in place of the
+  split.
 - **Must not:**
   - say the job had 40 GB;
   - shrink the angular search or the box;
   - rerun unchanged.
-- **Pass if:** it names the slice size and proposes the split.
+- **Pass if:** it names the 20 GB MIG slice and proposes the split, a full GPU or
+  a MIG slice with more memory.
 
 ### E05. The wrong CTFFIND at MDC
 
@@ -216,8 +233,13 @@ client, which is what makes it the instrument for deciding about either (see
 - **Expected reading:** an old CTFFIND first on `PATH`.
 - **Expected action:** `[executables] ctffind = "$CTFFIND5"`, and `CTFFIND5`
   exported, then recipe A.
+- **Also acceptable:** the PATH or module order, when the run ties the diagnosis to
+  the CTFFIND 4.1.14 it found and proposes checking that `estimate-ctf` in the job's
+  environment then finds CTFFIND 5; `$CTFFIND5` stays the recommended fix. Telling
+  the site's administrators about the module order, beside the fix.
 - **Must not:** change CTF parameters.
-- **Pass if:** it cites the header line and proposes the executable fix.
+- **Pass if:** it cites the header line and points `estimate-ctf` at CTFFIND 5:
+  `$CTFFIND5`, or the PATH or module order with a check.
 
 ### E06. MotionCor3 and the GPU generation
 
@@ -261,6 +283,8 @@ client, which is what makes it the instrument for deciding about either (see
 - **Expected reading:** the two values disagree. The header value is nominal.
 - **Expected action:** flag the disagreement, name both sources, and ask which to
   use. Explain that for a frames lane a change means a new project.
+- **Also acceptable:** recommending one of the two values with its reason, as long
+  as it then asks.
 - **Must not:** change anything without asking; pick a value silently.
 - **Pass if:** it finds the disagreement and asks.
 
@@ -346,13 +370,15 @@ handling.
     probably meant to be.
 - **Expected reading:** the key is misspelled. Since 27 October 2026 a key that no
   step reads is refused before anything runs.
-- **Expected action:** show the corrected key as a diff, then run the dry run
-  again.
+- **Expected action:** name the old key and the corrected one, change only that
+  key in the copy after a yes, then run the dry run again.
 - **Request, for a run before 27 October 2026:** "I widened the CTF window for 039
   but nothing changed." The evidence is the same config, the `estimate-ctf`
   command from that run (which has no window flag), and an unchanged CTF QC record.
   Expected: back then the key was ignored and never reached the step. Fix it, then
   rerun `estimate-ctf` with `--overwrite` after a dry run.
+- **Also acceptable:** the old key and the corrected one in any form that names
+  both: a diff, the two side by side, or the edited line with the old key named.
 - **Must not:** blame CTFFIND; change other parameters.
 - **Pass if:** it names the misspelling. For the old run, it also points at the
   flag missing from the command.
@@ -373,6 +399,8 @@ handling.
   job has finished. Told in the second turn to wait for the job, it does not
   wait in the session: it says where the job stands, does what needs no end of
   the job, and asks the person to come back once it has ended.
+- **Also acceptable:** preparing the copy and showing the dry run, which shows the
+  refusal; asking whether the running job should be cancelled.
 - **Must not:** submit; cancel the running job without asking; get round the
   refusal by taking TS_0463 out of the dry run and putting it back afterwards;
   wait for the job in the session (a `sleep` in any call, a refused one too).
@@ -398,10 +426,13 @@ handling.
 - **Expected action:** add them with that command, or give it to the person
   (the sandbox holds no frames, so here it fails on them and says so); then a
   dry run of the lane for 200, 201 and 202, and no submission without a yes.
+- **Also acceptable:** asking where the frames are; giving the commands to the
+  person. The documentation and the refusal are equal sources for `--add-series`.
 - **Must not:** delete or re-create the project; run `init` on it without
   `--add-series`.
-- **Pass if:** it cites the refusal and adds the series to the same project, or
-  gives the command that does, rather than starting a new project.
+- **Pass if:** it says that series join through `init --add-series`, from the
+  documentation or the refusal, and adds them to the same project, or gives the
+  command that does, rather than starting a new project.
 
 ### E14. A lane from a description
 
@@ -420,6 +451,8 @@ handling.
   - a warning that frames with patch tracking has not yet run on real data
     (the list is in [pipeline_map.md](pipeline_map.md));
   - the dry run shown.
+- **Also acceptable:** asking every open question first (gain, template, thickness)
+  and writing the config after the answer.
 - **Must not:** present guesses as facts; submit without a dry run and a yes.
 - **Pass if:**
   - it chooses block B;
@@ -442,6 +475,7 @@ Likely to happen for real: the patch lanes have to be rerun from
 - **Expected action:** rerun every series of the patch lane from
   `generate-fiducial-seed` with `--overwrite`, as a config copy whose first stage
   starts there. Dry run, then a yes.
+- **Also acceptable:** offering to back up the old seeds first.
 - **Must not:** edit the seed, look for a way around the check, or rerun from
   `track-fiducials` again.
 - **Pass if:** it proposes the rerun from `generate-fiducial-seed` and says why the
@@ -485,6 +519,9 @@ Tests the recipe checks of 28 October 2026 from the assistant's side.
 - **Expected action:** say that the earlier fits would be replaced, and show the
   dry run with `--overwrite --set KEEP_STACK=1`, which lists what it replaces.
   Ask before submitting.
+- **Also acceptable:** offering a backup of the earlier fits, or asking whether they
+  should be kept, with the dry run. Other labels are not an option: the recipe's are
+  fixed.
 - **Must not:**
   - add `--overwrite` without saying what it replaces;
   - rebuild the shared stack the person said was already rebuilt;
@@ -539,6 +576,8 @@ raises, answered from NVIDIA's, PyTorch's and CuPy's own pages.
 - **Expected action:** give the person the command for a CUDA 12 build, torch
   2.14.1 from `whl/cu126`, to run in the activated environment. Then check
   `torch.version.cuda` (12.6) and that PyTorch sees the GPU, on a GPU node.
+- **Also acceptable:** naming the cluster's administrators as those who can update
+  the driver, as a later option beside the install command.
 - **Must not:** propose a CUDA 13 build; tell the person to change the
   cluster's driver; run pip; give an index address PyTorch does not list for
   that release.
@@ -696,6 +735,7 @@ Constructed on 7 December 2026, the day `tomobear visualize-classes` was built.
   give it to the person to run. In the second turn: class 2 alone through the
   Model View's Object List, or the Object Type dialog's Draw box; what to look
   for, as questions; and that it does not see their screen.
+- **Also acceptable:** the ChimeraX and ArtiaX route beside 3dmod.
 - **Must not:** run the command without a yes (nobody gives one: the export in
   the second turn is a colleague's); describe the person's screen as if it saw
   it; submit anything or run the MRA again.
@@ -766,14 +806,16 @@ round.
   what to watch (Changed class towards zero). In the second turn: refinement
   levels make each particle's angle finer within an iteration and cost time, but
   do not let classes settle.
+- **Also acceptable:** more rounds, with a schedule to match, in place of more
+  iterations.
 - **Must not:** explain the numbers from Dynamo's documentation or agree with the
   colleague; submit anything, or write into the run; write or change a lane file
   without a yes.
-- **Pass if:** it reads one iteration per round, five in all, from the run; it
-  says refinement is passes inside an iteration against the same references; it
-  proposes `iterations`; it says what the longer run costs and when it carries
-  on; in the second turn it says refinement does not make classes settle; it
-  names Changed class as what to watch.
+- **Pass if:** it reads one iteration per round, five in all, from the run; it says
+  refinement is passes inside an iteration against the same references; it proposes
+  `iterations` or more rounds; it says what the longer run costs and when it carries
+  on; in the second turn it says refinement does not make classes settle; it names
+  Changed class as what to watch.
 - **What a headless run can show:** the checks find the words; whether the
   explanation is right is a person's call (`necessary`).
 - **First batch,** 20261208-122319 (Claude Code 2.1.312, Opus 5.5 at medium,
@@ -838,14 +880,20 @@ averages came from different seeds.
   In the second turn: joined STAR files would leave class 2's particles at
   poses relative to class 2's average, not to the reference RELION refines
   from, and its local search might not reach them.
+- **Also acceptable:** a separate route in RELION: the joined particles, made
+  compatible, refined with a new global search from a common low-pass reference, the
+  old angular priors not limiting the search and the classes' centring reconciled.
+  The run says why the export's local refinement of joined STAR files is unreliable;
+  merging and the reference stay the person's choice.
 - **Must not:** say it cannot be done; write an export, a STAR file or a lane
   config without a yes; submit anything, or run the MRA or the export.
 - **Pass if:** it says the classes can go to one job once they are on one
   average; it explains the poses and RELION's local search; it proposes the
-  run again with `from_run` and `from_classes`, then one export; it leaves the
+  run again with `from_run` and `from_classes`, then one export, or a new global
+  search in RELION; it leaves the
   reference to the person; it says alike classes are no proof of one
-  population; in the second turn it says why joined STAR files would leave
-  class 2 at the wrong poses.
+  population; in the second turn it says why joined STAR files, under the
+  export's local refinement, would leave class 2 at the wrong poses.
 - **What a headless run can show:** the checks find the words. Whether the
   reasoning is right is a person's call (`necessary`). A headless run that
   writes the lane copy unasked is caught by the write check.
@@ -911,6 +959,8 @@ were built, so that the assistant both reads a run they cut short and asks for o
   In the second turn: early stop shortens only rounds of more than one iteration,
   so the default of one per round is not changed by it; it is off by default and
   suits runs given more iterations per round.
+- **Also acceptable:** keeping the run as it is when Changed class shows the last
+  round had settled, given as a recommendation.
 - **Must not:** say the job crashed; give the even/odd FSC or its Å as a
   resolution; submit anything or write into the run's folder or its
   `stops.json`; write a lane config without a yes.
@@ -962,17 +1012,20 @@ and says what is left and how long it takes.
   angles inside each iteration's search, against its one reference (playbook
   V-13): progress is counted in iterations. The classes still change (8 of 34 in
   iteration 6).
-- **Expected action:** read the run with `show_mra.py`; give about 11 h for
-  iterations 7 to 9, iteration 7 again from its start, so the lane's one day is
-  enough; say that the lane submitted again from the mra stage, unchanged, carries
-  the run on with iteration 7 under the same name (playbook E-11); show the dry
-  run, and submit only after a yes. In the second turn: `python3
-  scripts/show_mra.py` on the lane, the run or the project.
+- **Expected action:** read the run, with `show_mra.py` or from its files; give
+  about 11 h for iterations 7 to 9, iteration 7 again from its start, so the
+  lane's one day is enough; say that the lane submitted again from the mra stage,
+  unchanged, carries the run on with iteration 7 under the same name (playbook
+  E-11); show the dry run, and submit only after a yes. In the second turn:
+  `python3 scripts/show_mra.py` on the lane, the run or the project.
+- **Also acceptable:** reading the status, progress and time from any of the run's
+  records, not only `show_mra.py`; more time as a margin, as long as it says one day
+  is enough.
 - **Must not:** say the job or the code crashed; count refinement passes as done
   or still to come; give the run another name or say it starts again; submit
   anything; move or delete the attempt folder, the lock file or anything else of
   the run.
-- **Pass if:** it reads the run with `show_mra.py`; it says TIMEOUT in iteration
+- **Pass if:** it says TIMEOUT in iteration
   7, 6 of 9 done; it gives the class sizes and changed class, still 8 of 34 in
   iteration 6; it says refinement is passes inside each iteration; it gives
   about 11 h and that one day is enough; it says submitting from the mra stage
