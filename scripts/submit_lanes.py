@@ -588,8 +588,12 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
         if "$" not in path and not (ROOT / path).is_file():
             found.append(f"[motion] gain_reference: no file {ROOT / path}")
     found += emdb_cache_problems(cfg, lane, steps)
-    if cfg.get("fine_align", {}).get("backend") == "aretomo":
-        # AreTomo2 runs only on a GPU; a CPU node fails it after the queue wait.
+    program = {"aretomo": "AreTomo2", "miss-alignment": "miss-alignment"}.get(
+        cfg.get("fine_align", {}).get("backend")
+    )
+    if program is not None:
+        # AreTomo2 and miss-alignment run only on a GPU; a CPU node fails them after
+        # the queue wait.
         for stage in stages:
             steps = {name for name, _ in run_series.slice_steps(chain, stage.start, stage.end)}
             asks_gpu = any(
@@ -597,7 +601,7 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
             )
             if "fine-align-tilt-series" in steps and not asks_gpu:
                 found.append(
-                    f"stage {stage.name!r} runs fine-align-tilt-series with AreTomo2, "
+                    f"stage {stage.name!r} runs fine-align-tilt-series with {program}, "
                     "which needs a GPU; give that stage --partition=gpu and --gres=gpu:..."
                 )
     if run_series.borrows_tomograms(cfg, run_series.lane_input(cfg)):
@@ -1618,7 +1622,9 @@ class Footprint:
     labels: frozenset[str]  # every label its lane's chain carries
     chain: tuple[str, ...]  # its lane's steps, by name, in order
     ran: tuple[int, ...]  # where in `chain` the steps it runs are
-    borrowed: str | None  # [lane] tomogram_variant: the tomograms it picks in
+    # Another lane's tomograms it reads: [lane] tomogram_variant's, which it picks
+    # in, or [fine_align] missalignment_from's, whose alignment it refines.
+    borrowed: str | None
     membranes: bool  # whether a step it runs reads those tomograms' membranes
 
     @property
@@ -1652,6 +1658,13 @@ def footprint(
         lane["tomogram_variant"]
         if run_series.borrows_tomograms(cfg, lane.get("input")) else None
     )
+    refined = (cfg.get("fine_align") or {}).get("missalignment_from")
+    if borrowed is None and isinstance(refined, str) and any(
+        chain[at] == "fine-align-tilt-series" for at in ran
+    ):
+        # miss-alignment exports that lane's tomogram, its stacks and its alignment;
+        # the lane's later steps read only what its own alignment made.
+        borrowed = refined
     return Footprint(
         writes=frozenset(label for label in written if label is not None),
         labels=frozenset(

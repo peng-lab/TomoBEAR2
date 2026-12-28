@@ -757,6 +757,33 @@ def test_a_lane_in_a_branchs_tomograms_waits_for_the_branchs_own_alignment(tmp_p
     assert after is not None and submit_lanes.apart(search, after)
 
 
+def test_miss_alignment_waits_for_the_lane_whose_alignment_it_refines(tmp_path):
+    """Its alignment step exports another lane's tomogram, that lane's stacks and
+    alignment: a job re-running them must not run beside it, its picking may."""
+    project = tmp_path / "project"
+    project.mkdir()
+    _, branch_cfg, _ = _course_lane("ryr1-tutorial-161-aretomo.toml", project)
+    refine_cfg = tomllib.loads(
+        (ROOT / "configs" / "lanes" / "ryr1-tutorial-161-missalign.toml").read_text()
+    )
+    refine_cfg["run"]["project"] = str(project)
+    refine = submit_lanes.footprint(refine_cfg, str(project), ["161"],
+                                    [("fine-align-tilt-series", "fine-align-tilt-series")])
+    assert refine is not None
+    assert refine.writes == {"missalign"} and refine.borrowed == "bin8-aretomo"
+    for stage in (("fine-align-tilt-series", "estimate-ctf"),
+                  ("build-final-aligned-stack", "reconstruct-tomogram")):
+        rebuild = submit_lanes.footprint(branch_cfg, str(project), ["161"], [stage])
+        assert rebuild is not None and not submit_lanes.apart(refine, rebuild), stage
+    picking = submit_lanes.footprint(branch_cfg, str(project), ["161"],
+                                     [("prepare-template", "extract-particles")])
+    assert picking is not None and submit_lanes.apart(refine, picking)
+    # The lane's own later steps read only its own alignment.
+    after = submit_lanes.footprint(refine_cfg, str(project), ["161"],
+                                   [("build-ctf-stack", "reconstruct-tomogram")])
+    assert after is not None and after.borrowed is None
+
+
 def test_a_membrane_filter_s_label_is_one_the_particles_descend_from():
     """filter-picks writes the kept picks under a label of their own and
     extraction cuts them into particles under the lane's: the busy check has to

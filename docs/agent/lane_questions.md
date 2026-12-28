@@ -235,8 +235,9 @@ defaults, `example.toml`). "Unset" means the key is left out of the config.
 | `[fine_align] robust_fitting, auto_prune_outliers` | rule | the values of the block kept |
 | `[fine_align] surfaces_to_analyze` | rule | 2 with beads, which sit on both faces; 1 with patches, which are coplanar. The config does not enforce it, so keep the block's value |
 | `[fine_align] max_pruned_fraction` | rule | unset with beads; 0.08 with patches, as block B explains |
-| `[fine_align] backend` | rule, person | unset: tiltalign after the `[fiducials]` steps. `aretomo` only when the person asks for AreTomo2 or AreTomo3 (the program is whichever `[executables] aretomo` names); that lane has no `[fiducials]`, needs `[reconstruct] thickness` and a GPU stage, and has run on one series so far (docs/aretomo_backend.md; playbook A-8 to A-13) |
+| `[fine_align] backend` | rule, person | unset: tiltalign after the `[fiducials]` steps. `aretomo` only when the person asks for AreTomo2 or AreTomo3 (the program is whichever `[executables] aretomo` names); that lane has no `[fiducials]`, needs `[reconstruct] thickness` and a GPU stage, and has run on one series so far (docs/aretomo_backend.md; playbook A-8 to A-13). `miss-alignment` only when the person asks for it: it refines another lane's alignment (that lane's tomograms must exist), so the lane needs `[lane] alignment_variant`, no `[fiducials]`, a GPU stage and `[executables] miss_alignment`; it has run on no data (configs/lanes/ryr1-tutorial-161-missalign.toml) |
 | `[fine_align] aretomo_align_z_nm, aretomo_tilt_cor, aretomo_dark_tol, aretomo_gpu` | rule | unset: each program's own defaults, with AreTomo2's tilt offset applied; with AreTomo3 `aretomo_tilt_cor` stays unset or false, since true is refused (docs/aretomo_backend.md, section AreTomo3) |
+| `[fine_align] missalignment_from, missalignment_iterations, missalignment_stack_binning` | person, rule | only with backend `miss-alignment`. `missalignment_from`: the `[lane] variant` of the lane whose tomograms it refines, asked, never guessed. Unset: 4 iterations, the pretrained schedule's global ones (5 and up are local and refused); the stack at the tomogram's binning, which must divide it, nearest to the authors' 10 A |
 | `[reconstruct] thickness` | person, rule | with beads, unset: the beads measure it. With patches, required: question 3a |
 | `[ctf] voltage_kv` | data, card | the mdocs' `Voltage`, else the instrument card |
 | `[ctf] spherical_aberration_mm` | card, person | question 6 |
@@ -276,6 +277,7 @@ defaults, `example.toml`). "Unset" means the key is left out of the config.
 | `[executables] motioncor3, pytom_create_template, pytom_create_mask, pytom_match_template, pytom_extract_candidates` | site | the environment variables of the closest lane at the same site |
 | `[executables] ctffind` | site | as the closest lane at the same site names it |
 | `[executables] aretomo` | site | only with `[fine_align] backend = "aretomo"`: as the closest lane at the same site names it, else AreTomo2 on PATH; AreTomo3 only when the person asks for it by name |
+| `[executables] miss_alignment` | site | only with `[fine_align] backend = "miss-alignment"`: its executable in its own environment, as the closest lane at the same site names it, else `miss-alignment` on PATH |
 
 `tests/test_lane_questions.py` checks that this table names every key the
 pipeline reads (`LANE_KEYS` and `STAGE_KEYS` in `scripts/run_series.py`), and

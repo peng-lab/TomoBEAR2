@@ -1704,7 +1704,10 @@ def fine_align_tilt_series(
         typer.Option(
             help="Fine-alignment backend: imod-tiltalign fits the tracked fiducials "
             "(beads or patches); aretomo runs AreTomo2 or AreTomo3 on the tilt stack "
-            "itself and needs no fiducial steps, only align-tilt-series before it."
+            "itself and needs no fiducial steps, only align-tilt-series before it; "
+            "miss-alignment refines the fine alignment of another lane's tomogram "
+            "(--miss-alignment-from) with miss-alignment's pretrained models, under "
+            "--variant."
         ),
     ] = "imod-tiltalign",
     aretomo_executable: Annotated[
@@ -1741,6 +1744,39 @@ def fine_align_tilt_series(
     aretomo_gpu: Annotated[
         int | None,
         typer.Option(min=0, help="GPU id for AreTomo (0)."),
+    ] = None,
+    miss_alignment_executable: Annotated[
+        Path | None,
+        typer.Option(
+            help="miss-alignment executable (miss-alignment backend), in its own "
+            "environment; else miss-alignment on PATH."
+        ),
+    ] = None,
+    miss_alignment_from: Annotated[
+        str | None,
+        typer.Option(
+            help="miss-alignment backend: the label of the tomogram whose series and "
+            "fine alignment it refines, another lane's; unset, the unlabelled one."
+        ),
+    ] = None,
+    miss_alignment_iterations: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            max=4,
+            help="miss-alignment backend: how many iterations of the pretrained schedule "
+            "to run (4, its anchoring at 3 and 2 times the stack's pixel, then global "
+            "twice); its later ones are local and cannot be read back.",
+        ),
+    ] = None,
+    miss_alignment_stack_binning: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="miss-alignment backend: binning of the stack it aligns, of the raw "
+            "images; it must divide the tomogram's (default: the tomogram's). Its "
+            "authors aligned at about 10 A.",
+        ),
     ] = None,
     residual_warning_nm: Annotated[
         float,
@@ -1839,6 +1875,37 @@ def fine_align_tilt_series(
         "aretomo_dark_tol": aretomo_dark_tol,
         "aretomo_gpu": aretomo_gpu,
     }
+    miss_alignment_options = {
+        "miss_alignment_executable": miss_alignment_executable,
+        "miss_alignment_from": miss_alignment_from,
+        "miss_alignment_iterations": miss_alignment_iterations,
+        "miss_alignment_stack_binning": miss_alignment_stack_binning,
+    }
+    if backend.lower() == "miss-alignment":
+        given = [key for key, value in aretomo_options.items() if value is not None]
+        if given:
+            raise typer.BadParameter(
+                f"{', '.join('--' + key.replace('_', '-') for key in given)} only apply "
+                "to --backend aretomo",
+                param_hint="backend",
+            )
+        _fine_align_miss_alignment(
+            tilt_series_manifest,
+            artifact_registry,
+            registry,
+            out,
+            variant=variant,
+            overwrite=overwrite,
+            **miss_alignment_options,
+        )
+        return
+    stray = [key for key, value in miss_alignment_options.items() if value is not None]
+    if stray:
+        raise typer.BadParameter(
+            f"{', '.join('--' + key.replace('_', '-') for key in stray)} only apply to "
+            "--backend miss-alignment",
+            param_hint="backend",
+        )
     if backend.lower() == "aretomo":
         aretomo_parameters: dict[str, object] = {
             "overwrite": overwrite,
@@ -1922,6 +1989,219 @@ def fine_align_tilt_series(
     alignment, report = artifacts
     typer.echo(f"wrote fine alignment: {alignment.path}")
     typer.echo(f"wrote final IMOD transforms: {alignment.parameters['imod_xf_path']}")
+    typer.echo(f"wrote fine-alignment QC: {report.path}")
+    typer.echo(f"QC status: {report.parameters['status']}")
+    typer.echo(f"updated {registry}")
+
+
+def _fine_align_miss_alignment(
+    manifest: TiltSeriesManifest,
+    registry: ArtifactRegistry,
+    registry_path: Path,
+    out: Path,
+    *,
+    variant: str | None,
+    overwrite: bool,
+    miss_alignment_executable: Path | None,
+    miss_alignment_from: str | None,
+    miss_alignment_iterations: int | None,
+    miss_alignment_stack_binning: int | None,
+) -> None:
+    import shutil
+
+    from tomobear.backends.warp_alignment import GLOBAL_SCHEDULE, miss_align
+
+    if variant is None:
+        raise typer.BadParameter(
+            "the miss-alignment backend refines another alignment and writes beside it, "
+            "so it needs --variant, the label of what it writes",
+            param_hint="variant",
+        )
+    if miss_alignment_from == variant:
+        raise typer.BadParameter(
+            "--miss-alignment-from names the tomogram it starts from, another lane's; "
+            "it cannot be this run's --variant",
+            param_hint="miss_alignment_from",
+        )
+    executable = miss_alignment_executable
+    if executable is None:
+        found = shutil.which("miss-alignment")
+        if found is None:
+            raise typer.BadParameter(
+                "miss-alignment is not on PATH; pass --miss-alignment-executable, the "
+                "executable in its own environment",
+                param_hint="miss_alignment_executable",
+            )
+        executable = Path(found)
+    tomogram = _tomogram_artifact(registry, manifest, variant=miss_alignment_from)
+    artifacts = miss_align(
+        registry,
+        registry_path,
+        manifest,
+        tomogram,
+        out,
+        label=variant,
+        executable=executable,
+        iterations=miss_alignment_iterations or len(GLOBAL_SCHEDULE),
+        stack_binning=miss_alignment_stack_binning,
+        overwrite=overwrite,
+    )
+    registry.extend(artifacts, replace=overwrite)
+    registry.commit(registry_path)
+    alignment, report = artifacts
+    typer.echo(f"refined the fine alignment of {tomogram.id}")
+    typer.echo(f"wrote fine alignment: {alignment.path}")
+    typer.echo(f"wrote final IMOD transforms: {alignment.parameters['imod_xf_path']}")
+    typer.echo(f"wrote miss-alignment log: {alignment.parameters['miss_alignment_log_path']}")
+    typer.echo(f"wrote fine-alignment QC: {report.path}")
+    typer.echo(f"QC status: {report.parameters['status']}")
+    typer.echo(f"updated {registry_path}")
+
+
+@app.command("export-warp")
+def export_warp(
+    manifest: Annotated[
+        Path,
+        typer.Option(help="Tilt-series manifest JSON written by init."),
+    ],
+    registry: Annotated[
+        Path,
+        typer.Option(help="Artifact registry JSON, read only."),
+    ],
+    out: Annotated[Path, typer.Option(help="Project directory.")],
+    variant: Annotated[
+        str | None,
+        typer.Option(help="The label of the tomogram to export; unset, the unlabelled one."),
+    ] = None,
+    folder: Annotated[
+        Path | None,
+        typer.Option(
+            help="Where to write: <name>.xml, tiltstack/<name>/<name>.st and the sidecar "
+            "<name>.tomobear.json. Default: <out>/warp/<series>[_<variant>]."
+        ),
+    ] = None,
+    stack_binning: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="Binning of the exported stack, of the raw images; it must divide the "
+            "tomogram's (default: the tomogram's).",
+        ),
+    ] = None,
+    dose_per_tilt: Annotated[
+        float | None,
+        typer.Option(
+            min=0.0,
+            help="Dose per view (e-/A^2) when the manifest records none, as the RELION "
+            "export takes it.",
+        ),
+    ] = None,
+    overwrite: Annotated[
+        bool,
+        typer.Option(help="Write over an export already in the folder."),
+    ] = False,
+) -> None:
+    """Write a tomogram's series as Warp's tools read it (miss-alignment, M).
+
+    The XML holds the tomogram's views with their fine alignment's tilt angle, axis
+    and offset, and the tomogram's x-axis tilt and size, so that Warp's volume is
+    the tomogram voxel for voxel; nothing CTF is written. Nothing is registered:
+    import-warp-alignment reads the folder back into the registry.
+    """
+
+    from tomobear.backends.warp_alignment import export_tomogram
+    from tomobear.warp_export import xml_path
+
+    tilt_series_manifest = TiltSeriesManifest.model_validate_json(manifest.read_text())
+    artifact_registry = ArtifactRegistry.load(registry)
+    tomogram = _tomogram_artifact(artifact_registry, tilt_series_manifest, variant=variant)
+    name = tilt_series_manifest.tilt_series_id
+    target = folder or out / "warp" / (f"{name}_{variant}" if variant else name)
+    if xml_path(target, name).exists() and not overwrite:
+        raise typer.BadParameter(
+            f"{xml_path(target, name)} exists; pass --overwrite", param_hint="folder"
+        )
+    try:
+        exported = export_tomogram(
+            registry, tomogram, target, stack_binning=stack_binning, dose_per_tilt=dose_per_tilt
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"exported {tomogram.id} (fine alignment {exported.alignment_id})")
+    typer.echo(f"wrote {xml_path(target, name)}")
+    typer.echo(
+        f"stack: binning {exported.stack_binning}, {exported.geometry.pixel_angstrom:g} A, "
+        f"{len(exported.views)} views"
+    )
+    typer.echo(f"dropped magnification and skew: up to {exported.dropped_px_max:.2f} px")
+    for note in exported.notes:
+        typer.echo(f"note: {note}")
+
+
+@app.command("import-warp-alignment")
+def import_warp_alignment(
+    manifest: Annotated[
+        Path,
+        typer.Option(help="Tilt-series manifest JSON written by init."),
+    ],
+    registry: Annotated[
+        Path,
+        typer.Option(help="Artifact registry JSON to update."),
+    ],
+    out: Annotated[Path, typer.Option(help="Output directory for alignment artifacts.")],
+    folder: Annotated[
+        Path,
+        typer.Option(help="The folder export-warp wrote, with its sidecar."),
+    ],
+    variant: Annotated[
+        str,
+        typer.Option(
+            help="The label of the fine alignment this writes, beside the one the "
+            "export was made from."
+        ),
+    ],
+    xml: Annotated[
+        Path | None,
+        typer.Option(
+            help="The XML to read (default: <folder>/<name>.xml, which a Warp tool "
+            "rewrites in place; miss-alignment keeps each iteration's in iterN/)."
+        ),
+    ] = None,
+    overwrite: Annotated[
+        bool,
+        typer.Option(help="Overwrite the fine alignment and QC of this label."),
+    ] = False,
+) -> None:
+    """Read the shifts a Warp tool changed back as a labelled fine alignment.
+
+    The alignment the export was made from keeps its matrices and tilt angles;
+    only the shifts come from the XML. Refused when anything else changed: tilt or
+    axis angles, the x-axis tilt, sizes, views taken out of use, or a deformation
+    grid (miss-alignment's local mode, M), which an IMOD transform cannot hold.
+    """
+
+    from tomobear.backends.warp_alignment import WARP_XML_BACKEND, alignment_paths, read_back
+
+    tilt_series_manifest = TiltSeriesManifest.model_validate_json(manifest.read_text())
+    artifact_registry = ArtifactRegistry.load(registry)
+    try:
+        artifacts = read_back(
+            artifact_registry,
+            tilt_series_manifest,
+            folder,
+            alignment_paths(out, tilt_series_manifest.tilt_series_id, variant),
+            label=variant,
+            backend=WARP_XML_BACKEND,
+            xml=xml,
+            overwrite=overwrite,
+        )
+    except (ValueError, FileExistsError, FileNotFoundError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    artifact_registry.extend(artifacts, replace=overwrite)
+    artifact_registry.commit(registry)
+    alignment, report = artifacts
+    typer.echo(f"read back {alignment.parameters['warp_xml_path']}")
+    typer.echo(f"wrote fine alignment: {alignment.path}")
     typer.echo(f"wrote fine-alignment QC: {report.path}")
     typer.echo(f"QC status: {report.parameters['status']}")
     typer.echo(f"updated {registry}")
@@ -6740,9 +7020,11 @@ def _derived_low_pass_angstrom(
         else []
     )
     try:
+        # Nearest generation first: an alignment refined from another (Warp's
+        # tools) has that one as its parent, and the tomogram was made from it.
         alignment = (
             built_from[0]
-            if len(built_from) == 1
+            if built_from
             else _fine_alignment_artifact(registry, manifest, variant=variant)
         )
     except typer.BadParameter as exc:

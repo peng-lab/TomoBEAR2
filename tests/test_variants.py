@@ -576,3 +576,49 @@ def test_the_derived_low_pass_reads_the_alignment_the_tomogram_was_built_from(tm
             registry, manifest, variant=lane, tomogram=tomogram
         )
         assert source == residual
+
+
+def test_the_derived_low_pass_reads_the_nearest_alignment_of_a_refined_one(tmp_path):
+    """An alignment refined from another (Warp's tools) has it as its parent, so the
+    tomogram's lineage holds two fine alignments: the nearest is the one it was made
+    from, and its QC, which records no residual, does not lend it the other's."""
+    import json
+
+    registry = ArtifactRegistry.empty()
+    shared = _fine(None)
+    report = tmp_path / "fine_shared.json"
+    report.write_text(json.dumps({"residual_mean_nm": 0.300}))
+    refined = Artifact(
+        id="TS_TEST:alignment:fine:missalign", kind=ArtifactKind.ALIGNMENT,
+        path=tmp_path / "refined.json", variant="missalign", parent_ids=[shared.id],
+        parameters={"tilt_series_id": "TS_TEST", "stage": "fine"},
+    )
+    refined_report = tmp_path / "fine_missalign.json"
+    refined_report.write_text(json.dumps({"view_move_mean_nm": 0.2}))
+    stack = Artifact(
+        id="TS_TEST:aligned_tilt_stack:final:bin8-missalign",
+        kind=ArtifactKind.ALIGNED_TILT_STACK, path=tmp_path / "final.st",
+        variant="bin8-missalign", parent_ids=[refined.id],
+        parameters={"tilt_series_id": "TS_TEST", "purpose": "final_alignment"},
+    )
+    tomogram = Artifact(
+        id="TS_TEST:tomogram:fine:bin8-missalign", kind=ArtifactKind.TOMOGRAM,
+        path=tmp_path / "t.zarr", variant="bin8-missalign", parent_ids=[stack.id],
+        parameters={"tilt_series_id": "TS_TEST"},
+    )
+    registry.extend([
+        shared,
+        Artifact(id="TS_TEST:qc:alignment:fine", kind=ArtifactKind.QC, path=report,
+                 parent_ids=[shared.id],
+                 parameters={"tilt_series_id": "TS_TEST", "qc_type": "fine_alignment"}),
+        refined,
+        Artifact(id="TS_TEST:qc:alignment:fine:missalign", kind=ArtifactKind.QC,
+                 path=refined_report, variant="missalign", parent_ids=[refined.id],
+                 parameters={"tilt_series_id": "TS_TEST", "qc_type": "fine_alignment"}),
+        stack,
+        tomogram,
+    ])
+    with pytest.raises(typer.BadParameter, match="no usable residual_mean_nm"):
+        _derived_low_pass_angstrom(
+            registry, _manifest(), variant="bin8-missalign", tomogram=tomogram
+        )

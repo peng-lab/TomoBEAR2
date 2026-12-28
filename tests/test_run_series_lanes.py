@@ -787,3 +787,51 @@ def test_an_alignment_variant_is_refused_for_series_entered_after_alignment():
     }
     with pytest.raises(SystemExit, match="enters them after alignment"):
         run_series.build_steps(config, Path("outputs/p"), "161")
+
+
+MISSALIGN = ROOT / "configs" / "lanes" / "ryr1-tutorial-161-missalign.toml"
+
+
+def test_a_miss_alignment_lane_refines_another_lanes_alignment_under_its_own_label():
+    config = tomllib.loads(MISSALIGN.read_text())
+    steps = dict(run_series.build_steps(config, Path("outputs/p"), "161"))
+    assert "generate-fiducial-seed" not in steps and "track-fiducials" not in steps
+    fine = steps["fine-align-tilt-series"]
+    for flag, value in (("--backend", "miss-alignment"), ("--variant", "missalign"),
+                        ("--miss-alignment-from", "bin8-aretomo"),
+                        ("--miss-alignment-iterations", "4"),
+                        ("--miss-alignment-stack-binning", "4"),
+                        ("--miss-alignment-executable", "$MISS_ALIGNMENT")):
+        assert fine[fine.index(flag) + 1] == value, flag
+    # Reconstruction takes the refined tomogram's geometry from the alignment.
+    assert "--thickness" not in steps["reconstruct-tomogram"]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c: c["lane"].pop("alignment_variant"), r"needs \[lane\] alignment_variant"),
+        (lambda c: c["fine_align"].pop("missalignment_from"), "missalignment_from must be set"),
+        (lambda c: c["fine_align"].update(missalignment_from="missalign"),
+         "another lane's tomograms"),
+        (lambda c: c["fine_align"].update(missalignment_from="bin8-missalign"),
+         "another lane's tomograms"),
+        (lambda c: c.update(fiducials={"seed_backend": "imod-autofidseed",
+                                       "track_backend": "imod-beadtrack"}),
+         r"\[fiducials\] is not read"),
+        (lambda c: c["fine_align"].update(aretomo_gpu=0), "does not apply to backend"),
+        (lambda c: c["fine_align"].update(robust_fitting=True), "does not apply to backend"),
+    ],
+)
+def test_a_miss_alignment_lane_that_cannot_work_is_refused(change, message):
+    config = tomllib.loads(MISSALIGN.read_text())
+    change(config)
+    with pytest.raises(SystemExit, match=message):
+        run_series.build_steps(config, Path("outputs/p"), "161")
+
+
+def test_miss_alignment_keys_are_refused_for_the_other_backends():
+    config = tomllib.loads(BRANCH.read_text())
+    config["fine_align"]["missalignment_iterations"] = 2
+    with pytest.raises(SystemExit, match="missalignment_iterations does not apply"):
+        run_series.build_steps(config, Path("outputs/p"), "161")

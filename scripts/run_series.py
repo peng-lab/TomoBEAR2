@@ -233,12 +233,15 @@ FIDUCIAL_PAIRS = {
 }
 ALIGNMENTS = {"imod-autofidseed": "beads", "imod-patch-seed": "patches"}
 # [fine_align] backend. AreTomo2 and AreTomo3 align from the tilt stack itself, so
-# their lanes have no [fiducials] and skip the two fiducial steps.
-FINE_BACKENDS = ("imod-tiltalign", "aretomo")
+# their lanes have no [fiducials] and skip the two fiducial steps. miss-alignment
+# refines the fine alignment of another lane's tomogram, so its lanes have neither.
+FINE_BACKENDS = ("imod-tiltalign", "aretomo", "miss-alignment")
 ARETOMO_FINE_KEYS = frozenset({"aretomo_align_z_nm", "aretomo_tilt_cor",
                                "aretomo_dark_tol", "aretomo_gpu"})
 TILTALIGN_FINE_KEYS = frozenset({"robust_fitting", "auto_prune_outliers",
                                  "max_pruned_fraction", "surfaces_to_analyze"})
+MISSALIGNMENT_FINE_KEYS = frozenset({"missalignment_from", "missalignment_iterations",
+                                     "missalignment_stack_binning"})
 
 # The combinations of input, alignment and membranes that have run on real data,
 # as docs/agent/pipeline_map.md ("Which combinations have run on real data") and
@@ -279,7 +282,8 @@ LANE_KEYS: dict[str, frozenset[str]] = {
         "patch_filter_sigma2",
         "min_tracked_fiducials", "coverage_warning", "coverage_failure",
     }),
-    "fine_align": frozenset({"backend"}) | TILTALIGN_FINE_KEYS | ARETOMO_FINE_KEYS,
+    "fine_align": (frozenset({"backend"}) | TILTALIGN_FINE_KEYS | ARETOMO_FINE_KEYS
+                   | MISSALIGNMENT_FINE_KEYS),
     "reconstruct": frozenset({"thickness"}),
     "ctf": frozenset({"voltage_kv", "spherical_aberration_mm", "amplitude_contrast",
                       "min_defocus_angstrom", "max_defocus_angstrom",
@@ -322,7 +326,8 @@ LANE_KEYS: dict[str, frozenset[str]] = {
         "from_run", "from_classes", "from_iteration", "start_poses",
         "symmetry_expansion", "symmetry_axis_offset_px", "early_stop", "stop_patience",
     }),
-    "executables": frozenset({"motioncor3", "ctffind", "aretomo", "pytom_create_template",
+    "executables": frozenset({"motioncor3", "ctffind", "aretomo", "miss_alignment",
+                              "pytom_create_template",
                               "pytom_create_mask", "pytom_match_template",
                               "pytom_extract_candidates"}),
 }
@@ -676,21 +681,50 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
             f"not {fine_backend!r}"
         )
     aretomo = fine_backend == "aretomo"
-    # Keys of the other backend would reach no step, so they are refused rather
+    missalign = fine_backend == "miss-alignment"
+    # Keys of the other backends would reach no step, so they are refused rather
     # than skipped, as every unread key is.
-    stray = sorted(set(fine) & (TILTALIGN_FINE_KEYS if aretomo else ARETOMO_FINE_KEYS))
+    own_keys = {"aretomo": ARETOMO_FINE_KEYS, "miss-alignment": MISSALIGNMENT_FINE_KEYS,
+                "imod-tiltalign": TILTALIGN_FINE_KEYS}[fine_backend]
+    stray = sorted(set(fine) & ((TILTALIGN_FINE_KEYS | ARETOMO_FINE_KEYS
+                                 | MISSALIGNMENT_FINE_KEYS) - own_keys))
     if stray:
         raise SystemExit(
             f"[fine_align] {', '.join(stray)} {'do' if len(stray) > 1 else 'does'} not "
             f"apply to backend {fine_backend!r}"
         )
-    if aretomo:
+    if missalign:
+        if own is None:
+            raise SystemExit(
+                "[fine_align] backend 'miss-alignment' refines another lane's alignment "
+                "and writes beside it, so the lane needs [lane] alignment_variant, the "
+                "label of what it writes"
+            )
+        if "missalignment_from" not in fine:
+            raise SystemExit(
+                "[fine_align] missalignment_from must be set with backend "
+                "'miss-alignment': the label of the tomogram whose alignment it refines, "
+                "another lane's [lane] variant"
+            )
+        if fine["missalignment_from"] in (lane, own):
+            raise SystemExit(
+                "[fine_align] missalignment_from names another lane's tomograms, not "
+                "this lane's own labels"
+            )
+        if "fiducials" in cfg:
+            raise SystemExit(
+                "[fiducials] is not read by a lane whose [fine_align] backend is "
+                "'miss-alignment': it refines another lane's alignment, with no fiducial "
+                "steps"
+            )
+        fid: dict[str, Any] = {}
+    elif aretomo:
         if "fiducials" in cfg:
             raise SystemExit(
                 "[fiducials] is not read by a lane whose [fine_align] backend is "
                 "'aretomo': AreTomo aligns from the tilt stack, with no fiducial steps"
             )
-        fid: dict[str, Any] = {}
+        fid = {}
     else:
         fid = _require(cfg, "fiducials", ("seed_backend", "track_backend"),
                        "every lane that reconstructs")
@@ -700,7 +734,7 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
     recon = cfg.get("reconstruct", {})
     seg = cfg.get("segment")
 
-    if not aretomo and FIDUCIAL_PAIRS.get(fid["seed_backend"]) != fid["track_backend"]:
+    if fid and FIDUCIAL_PAIRS.get(fid["seed_backend"]) != fid["track_backend"]:
         pairs = "; ".join(f"{seed} with {track}" for seed, track in FIDUCIAL_PAIRS.items())
         raise SystemExit(
             f"[fiducials] seed_backend {fid['seed_backend']!r} and track_backend "
@@ -823,7 +857,22 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
              *flag("variant", own)],
         ),
     ]
-    fiducial_and_fine: list[tuple[str, Command]] = fine_aretomo if aretomo else [
+    # The tomogram it refines is another lane's, made before this lane's job runs;
+    # the stack, the CTF fit and the tomogram after it are this lane's own.
+    fine_missalign: list[tuple[str, Command]] = [
+        (
+            "fine-align-tilt-series",
+            ["fine-align-tilt-series", *common,
+             *flag("backend", "miss-alignment"),
+             *flag("miss-alignment-executable", exe.get("miss_alignment")),
+             *flag("miss-alignment-from", fine.get("missalignment_from")),
+             *flag("miss-alignment-iterations", fine.get("missalignment_iterations")),
+             *flag("miss-alignment-stack-binning", fine.get("missalignment_stack_binning")),
+             *flag("variant", own)],
+        ),
+    ]
+    own_fine = fine_aretomo if aretomo else fine_missalign if missalign else None
+    fiducial_and_fine: list[tuple[str, Command]] = own_fine if own_fine is not None else [
         (
             "generate-fiducial-seed",
             ["generate-fiducial-seed", *common,

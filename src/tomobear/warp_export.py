@@ -389,6 +389,9 @@ class WarpExport:
     views: tuple[WarpView, ...]
     dropped_px_max: float
     notes: tuple[str, ...]
+    # The registry id of the fine alignment the views were taken from, which
+    # reading back into the registry starts from; None when the caller had none.
+    alignment_id: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2) + "\n"
@@ -429,6 +432,7 @@ def export_series(
     *,
     stack_binning: int | None = None,
     dose_per_tilt: float | None = None,
+    alignment_id: str | None = None,
 ) -> WarpExport:
     """Write the series' XML, stack and sidecar into `folder`.
 
@@ -436,6 +440,8 @@ def export_series(
     much as the tomogram is; it must divide the tomogram's binning, so that the
     tomogram is a whole number of stack pixels). Doses are the RELION export's
     pre-exposures (dose before each view), with its fallbacks named in `notes`.
+    `alignment_id`, the registry id of `sources.alignment`, goes into the
+    sidecar for reading back.
     """
 
     tomogram = sources.tomogram
@@ -509,6 +515,7 @@ def export_series(
         views=tuple(views),
         dropped_px_max=max(view.dropped_px for view in views),
         notes=tuple(notes),
+        alignment_id=alignment_id,
     )
     sidecar_path(folder, sources.name).write_text(exported.to_json())
     return exported

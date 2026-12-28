@@ -111,7 +111,7 @@ SITE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # The tools this script knows how to find and ask. configs/library.toml may name
 # only these.
 KNOWN = ("imod", "ctffind", "motioncor3", "aretomo", "pytom-match-pick", "membrain-seg",
-         "slurm", "bash", "conda", "mamba")
+         "miss-alignment", "slurm", "bash", "conda", "mamba")
 
 # The lane config keys that name a tool's executable. The first key of a tool is
 # the one its path is taken from.
@@ -124,6 +124,7 @@ LANE_EXECUTABLES: dict[tuple[str, str], str] = {
     ("executables", "pytom_create_mask"): "pytom-match-pick",
     ("executables", "pytom_extract_candidates"): "pytom-match-pick",
     ("segment", "executable"): "membrain-seg",
+    ("executables", "miss_alignment"): "miss-alignment",
 }
 # When no lane config names a tool: the variable the lane configs name it by,
 # then its names on PATH. pytom-match-pick's variable is the folder its scripts
@@ -134,8 +135,10 @@ LOOKUP: dict[str, tuple[str, tuple[str, ...]]] = {
     "aretomo": ("ARETOMO", ("AreTomo2", "AreTomo")),
     "pytom-match-pick": ("PYTOMO_MP_DIR", ("pytom_match_template.py",)),
     "membrain-seg": ("MEMBRAIN_EXE", ("membrain",)),
+    "miss-alignment": ("MISS_ALIGNMENT", ("miss-alignment",)),
 }
-DISTRIBUTIONS = {"pytom-match-pick": "pytom-match-pick", "membrain-seg": "membrain-seg"}
+DISTRIBUTIONS = {"pytom-match-pick": "pytom-match-pick", "membrain-seg": "membrain-seg",
+                 "miss-alignment": "miss-alignment"}
 # The environment managers: the variable their shell init exports, then their
 # names on PATH. micromamba comes before mamba, as scripts/activate_env.sh
 # activates with it; the two share their documentation and their versions.
@@ -400,7 +403,7 @@ def ask_version(tool: Tool) -> Version | None:
             # The program's name is part of the answer: AreTomo2 and AreTomo3
             # do not share a command line.
             return Version(aretomo_version_of(tool.path), f"{tool.path.name} --version")
-        case "pytom-match-pick" | "membrain-seg":
+        case "pytom-match-pick" | "membrain-seg" | "miss-alignment":
             python = script_python(tool.path)
             if python is None:
                 return Version(None, f"{tool.path} names no Python on its first line")

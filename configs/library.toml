@@ -59,6 +59,12 @@ usage = [["--help"]]
 [membrain-seg]
 usage = [["--help"], ["segment", "--help"]]
 
+# miss-alignment (warpem), in its own environment; its version is its Python's
+# package's. Only infer runs in the pipeline (fine-align-tilt-series --backend
+# miss-alignment); download-models fetches its pretrained models on a login node.
+[miss-alignment]
+usage = [["--help"], ["infer", "--help"], ["download-models", "--help"]]
+
 [slurm]
 man = ["sbatch", "srun", "scancel", "squeue", "sacct", "sinfo", "scontrol"]
 
