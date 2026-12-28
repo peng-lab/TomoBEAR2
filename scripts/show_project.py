@@ -108,7 +108,8 @@ _COLOUR = {"ok": GREEN, "pass": GREEN, "unknown": YELLOW, "warning": YELLOW, "fa
            "crashed": RED, "finished": GREEN, "failed": RED}
 
 # What lane.sbatch and run_series.py write into a job's log.
-_JOB = re.compile(r"^job\s+(?P<name>\S+) \((?P<id>\d+)\)")
+# An array's task is numbered as sacct numbers it: 45611497_1.
+_JOB = re.compile(r"^job\s+(?P<name>\S+) \((?P<id>\d+(?:_\d+)?)\)")
 _PROJECT = re.compile(r"^project\s+(?P<project>\S+)(?:\s+config\s+(?P<config>\S+))?")
 _SERIES = re.compile(r"^series\s+(?P<series>.*)$")
 _STEPS = re.compile(r"^steps\s+(?P<steps>.*)$")

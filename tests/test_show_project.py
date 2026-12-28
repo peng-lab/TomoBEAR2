@@ -184,6 +184,26 @@ def test_a_job_submitted_from_another_folder_is_found_where_sacct_says_it_ran(
     assert since == datetime(2026, 10, 20, 9, 59, 59, tzinfo=UTC)
 
 
+def test_a_task_of_an_array_has_its_name_number_and_slurm_state(tmp_path, monkeypatch):
+    # hiv5-pickcount, Munich, 2026-12-28: "45611497_1" was not read as a job's number.
+    _project(tmp_path)
+    (tmp_path / "slurm-p-pickcount-150_1.log").write_text(
+        "job         p-pickcount (150_1) on node2\n"
+        "project     outputs/p   config p.toml\nseries      A\n"
+    )
+
+    def slurm(command):
+        if "JobID,State,ExitCode,Elapsed" not in command:
+            return []
+        assert "150_1" in command[command.index("-j") + 1].split(",")
+        return [["150_0", "COMPLETED", "0:0", "00:01:00"], ["150_1", "FAILED", "2:0", "00:03:52"]]
+
+    monkeypatch.setattr(show_project, "_slurm", slurm)
+    jobs = show_project.summarize(_config(), tmp_path)["jobs"]
+    [task] = [job for job in jobs if job["log"] == "slurm-p-pickcount-150_1.log"]
+    assert (task["name"], task["id"], task["slurm"]["state"]) == ("p-pickcount", "150_1", "FAILED")
+
+
 def test_the_table_marks_a_crash_and_points_at_its_log(tmp_path):
     _project(tmp_path)
     summary = show_project.summarize(_config(), tmp_path, series=["A", "B"], slurm=False)

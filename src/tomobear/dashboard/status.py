@@ -36,7 +36,11 @@ from pathlib import Path
 from typing import Any
 
 EVERY_SECONDS = 60.0
-TIMEOUT_SECONDS = 180.0
+# How long a script may take. show_mra.py loads torch, and on a node that had not read it
+# yet, with a slow Lustre, 180 s ran out attempt after attempt (Munich, 28 December 2026):
+# each was stopped and the next began anew. As long as programs.py waits.
+TIMEOUT_SECONDS = 900.0
+WAIT_SECONDS = 180.0  # the first request's own wait; the page asks again after it
 
 Runner = Callable[[Sequence[str]], str]
 """Runs one of the repository's show_*.py scripts and returns its stdout."""
@@ -112,7 +116,7 @@ class Snapshot:
             thread = threading.Thread(target=self._refresh, daemon=True, name="status")
             thread.start()
             if wait:
-                thread.join(TIMEOUT_SECONDS)
+                thread.join(WAIT_SECONDS)
         with self._lock:
             return {"data": self.data, "checked": self.checked, "took": self.took,
                     "error": self.error, "failed_at": self.failed_at if self.error else None,

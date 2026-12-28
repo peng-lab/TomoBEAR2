@@ -688,12 +688,13 @@ class ResultsProject:
         if document["key"] != key:
             raise KeyError(f"{name}'s CTF has changed since this page was loaded; reload it")
         path = self.cache_dir / name / f"ctf-{key}" / file
-        if not path.is_file():
-            image, limits = diagnostic_image(document.get("diagnostic_path"),
-                                             int(found.group(1)))
-            partial = path.with_name(path.name + ".partial")
-            partial.write_bytes(png_bytes(image, limits))
-            partial.replace(path)
+        with self._lock_for(f"{name}/{file}"):  # two windows ask for one picture at once
+            if not path.is_file():
+                image, limits = diagnostic_image(document.get("diagnostic_path"),
+                                                 int(found.group(1)))
+                partial = path.with_name(path.name + ".partial")
+                partial.write_bytes(png_bytes(image, limits))
+                partial.replace(path)
         return path.read_bytes()
 
     # ---- pages of the PDF, as pictures ---------------------------------------------

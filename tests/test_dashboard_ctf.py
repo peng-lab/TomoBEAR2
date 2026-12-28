@@ -8,6 +8,8 @@ import io
 import json
 import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mrcfile
@@ -16,6 +18,7 @@ from PIL import Image
 from test_dashboard import _get, _results
 
 from tomobear.artifacts import ArtifactRegistry
+from tomobear.dashboard import data
 from tomobear.dashboard.ctf import numbers
 from tomobear.dashboard.server import ResultsServer
 from tomobear.dashboard.status import LaneStatus
@@ -73,6 +76,29 @@ def test_a_diagnostic_is_drawn_as_the_pdf_draws_it(tmp_path: Path) -> None:
     # Another row is another picture: the row is not ignored.
     other = results.picture("TS_A", document["key"], "ctf_000.png")
     assert other != body
+
+
+def test_a_diagnostic_two_windows_ask_for_at_once_is_drawn_once(
+    tmp_path: Path, monkeypatch,  # noqa: ANN001
+) -> None:
+    # Munich, 2026-12-28: each request wrote the same .partial, the first moved it away
+    # and the second answered 500.
+    results = _results(tmp_path)
+    key = results.ctf("TS_A")["key"]
+    drawn: list[bytes] = []
+    draw = data.png_bytes
+
+    def slowly(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        time.sleep(0.2)
+        drawn.append(draw(*args, **kwargs))
+        return drawn[-1]
+
+    monkeypatch.setattr(data, "png_bytes", slowly)
+    with ThreadPoolExecutor(4) as pool:
+        asked = [pool.submit(results.picture, "TS_A", key, "ctf_001.png") for _ in range(4)]
+        bodies = [one.result() for one in asked]
+    assert len(drawn) == 1
+    assert bodies == drawn * 4
 
 
 def test_a_new_fit_changes_the_ctf_key_and_not_the_slabs(tmp_path: Path) -> None:

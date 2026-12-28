@@ -407,7 +407,7 @@ function drawJobs() {
   const waiting = (data.waiting || []).map((job) => el("li", {}, `${job.id} ${job.name} · queued` +
     (job.reason ? ` (${job.reason})` : "")));
   const logged = [...(data.jobs || [])].reverse().slice(0, 8).map((job) => el("li", {},
-    `${job.id} ${job.name} · ${job.outcome}` + (job.slurm ? ` · Slurm ${job.slurm.state}` +
+    `${[job.id, job.name].filter(Boolean).join(" ") || job.log} · ${job.outcome}` + (job.slurm ? ` · Slurm ${job.slurm.state}` +
       (job.slurm.elapsed ? `, ${job.slurm.elapsed}` : "") : ""),
     (job.failed || []).map((failed) => [" · failed: ", el("a", { href: branchHref("series", failed.series),
       onclick: () => { work.failure = failed; } }, `${failed.series} ${failed.step}`)])));
