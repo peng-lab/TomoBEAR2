@@ -232,6 +232,30 @@ The trial also shows how little 10 epochs fill: `missing` rose by 0.04 to 0.05,
 about 5% of its power. `neither` rose by 0.35 in the true-range runs and by 0.01 in
 the mirror. That difference is not explained.
 
+## Comparing with the authors' tomograms
+
+Before the n2n run, the six chlamy-mito bin4 tomograms looked flat in the
+report (2026-12-28). `scripts/compare_tomograms.py` draws a pipeline tomogram
+beside another reconstruction of the same series, one page per pair, so we can
+judge by eye whether ours is worse before we tune alignment or CTF. The
+authors deposited theirs as `data/ctf3d_bin4/<tomo_num>.rec` in EMPIAR-11830:
+1024 × 1024 × 512 voxels, int16, 7.84 Å. Their numbers for our series are
+P17 1660, P35 1680, P6 1694, P8 1696, and for the 2022 series P15 773 and
+P17 775.
+
+The script matches the other volume to ours and does not resample it. In
+plane it tries the eight turns and mirrors and keeps the best whole-voxel
+shift. In depth it matches each of three slabs on its own. The page reports
+the transform it found, whether the two volumes have the same hand, and an
+UNCERTAIN line when the next best transform scores nearly as high.
+
+The authors' MRC labels name steps this pipeline does differently. They
+exposure-filtered the images ("Exposure filtered on images with 1.1552
+e/(A^2)/s"); we do no dose filtering. They aligned frames with RELION's
+MotionCorr2; we use MotionCor3. They phase-flipped with ctfPhaseFlip, then
+reconstructed with TILT and ASSEMBLEVOL, and finally rotated with `clip rotx`.
+Their tomograms are 512 voxels thick; ours are 500.
+
 ## Not done
 
 - Extraction and averaging should refuse a `denoised_tomogram`, since a

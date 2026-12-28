@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import mrcfile
+import numpy as np
+import pytest
+import zarr
+
+from tomobear.artifacts import ArtifactRegistry
+from tomobear.models import Artifact, ArtifactKind, AxisOrder
+from tomobear.reports.imaging import slab_half_width_px, slab_mean
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import compare_tomograms  # noqa: E402
+
+pytest.importorskip("matplotlib")
+
+VOXEL = 7.84
+SHAPE = (64, 128, 160)
+"""z, y, x of the pipeline tomogram: z the thinnest axis, as the script needs."""
+Z_OFFSET = 5
+"""Where the pipeline's slice 0 lies in the other volume."""
+
+
+def _specimen(seed: int) -> np.ndarray:
+    """Smooth random density, larger than either volume, so both can be cut from it."""
+
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal((SHAPE[0] + 2 * Z_OFFSET, SHAPE[1] + 40, SHAPE[2] + 40))
+    kz = np.fft.fftfreq(noise.shape[0])[:, None, None]
+    ky = np.fft.fftfreq(noise.shape[1])[None, :, None]
+    kx = np.fft.rfftfreq(noise.shape[2])[None, None, :]
+    response = np.exp(-2.0 * (np.pi * 2.0) ** 2 * (kz**2 + ky**2 + kx**2))
+    return np.fft.irfftn(np.fft.rfftn(noise) * response, s=noise.shape, axes=(0, 1, 2))
+
+
+def _pair(seed: int, turns: int, mirror: bool, dy: int, dx: int, upside_down: bool, invert: bool):
+    """The pipeline's volume and another cut of the same specimen, transformed as given.
+
+    The other volume is built so that `transform_plane(other, turns, mirror)`,
+    turned over when `upside_down`, shows at (y - dy, x - dx) what the
+    pipeline's shows at (y, x), Z_OFFSET slices deeper.
+    """
+
+    specimen = _specimen(seed)
+    ours = specimen[Z_OFFSET : Z_OFFSET + SHAPE[0], 20 : 20 + SHAPE[1], 20 : 20 + SHAPE[2]]
+    placed = specimen[:, 20 + dy : 20 + dy + SHAPE[1], 20 + dx : 20 + dx + SHAPE[2]]
+    if upside_down:
+        placed = placed[::-1]
+    other = np.rot90(placed[..., ::-1] if mirror else placed, -turns, axes=(-2, -1))
+    scale = -1000.0 if invert else 1000.0
+    return ours.astype(np.float32), np.round(scale * other).astype(np.int16)
+
+
+@pytest.mark.parametrize(
+    ("turns", "mirror", "dy", "dx", "upside_down", "invert"),
+    [
+        (0, False, 0, 0, False, False),
+        (1, True, 7, -9, False, False),
+        (2, False, -12, 4, True, False),
+        (3, True, 3, 11, True, True),
+    ],
+)
+def test_the_match_finds_the_transform_the_other_volume_was_given(
+    turns: int, mirror: bool, dy: int, dx: int, upside_down: bool, invert: bool
+) -> None:
+    ours, other = _pair(1, turns, mirror, dy, dx, upside_down, invert)
+
+    plane, depths = compare_tomograms.compare(ours, other, VOXEL)
+
+    assert (plane.turns, plane.mirror, plane.dy, plane.dx) == (turns, mirror, dy, dx), plane
+    assert plane.inverted is invert
+    assert plane.certain, plane
+    assert depths.upside_down is upside_down
+    assert [b - a for a, b in zip(depths.ours, depths.other, strict=True)] == [Z_OFFSET] * 3
+
+    # Placed as the match says, the other volume's slabs are the pipeline's.
+    placed = compare_tomograms.other_in_place(other, plane, depths)
+    half = slab_half_width_px(VOXEL)
+    sign = -1.0 if plane.inverted else 1.0
+    y0, y1 = compare_tomograms.overlap(SHAPE[1], placed.shape[1], plane.dy)
+    x0, x1 = compare_tomograms.overlap(SHAPE[2], placed.shape[2], plane.dx)
+    for z, z_other in zip(depths.ours, depths.other, strict=True):
+        mine = slab_mean(ours, 0, z, half)[y0:y1, x0:x1]
+        theirs = sign * slab_mean(placed, 0, z_other, half) / 1000.0
+        theirs = theirs[y0 - plane.dy : y1 - plane.dy, x0 - plane.dx : x1 - plane.dx]
+        np.testing.assert_allclose(theirs, mine, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("name", "flip", "opposite"),
+    [
+        ("half turn about y", lambda v: v[::-1, :, ::-1], False),
+        ("quarter turn about z", lambda v: np.rot90(v, 1, axes=(1, 2)), False),
+        ("mirrored in x", lambda v: v[:, :, ::-1], True),
+        ("mirrored in z", lambda v: v[::-1], True),
+    ],
+)
+def test_a_mirror_image_is_told_from_a_turned_volume(name: str, flip, opposite: bool) -> None:
+    ours, _ = _pair(2, 0, False, 0, 0, False, False)
+    other = np.ascontiguousarray(flip(ours))
+
+    plane, depths = compare_tomograms.compare(ours, other, VOXEL)
+
+    assert plane.certain, (name, plane)
+    assert compare_tomograms.mirror_image(plane, depths) is opposite, (name, plane, depths)
+
+
+def test_an_unrelated_volume_is_called_uncertain() -> None:
+    """Two different specimens: no transform stands out, and the page says so."""
+
+    uncertain = 0
+    for seed in range(4):
+        ours, _ = _pair(seed, 0, False, 0, 0, False, False)
+        _, other = _pair(seed + 100, 0, False, 0, 0, False, False)
+        plane, _ = compare_tomograms.compare(ours, other, VOXEL)
+        uncertain += not plane.certain
+    assert uncertain >= 3, uncertain
+
+
+def test_a_volume_whose_z_is_not_its_thinnest_axis_is_refused() -> None:
+    ours, other = _pair(1, 0, False, 0, 0, False, False)
+    with pytest.raises(ValueError, match="not its thinnest axis"):
+        compare_tomograms.compare(ours, np.swapaxes(other, 0, 1), VOXEL)
+
+
+def test_the_command_line_writes_a_page_per_pair(tmp_path: Path, capsys) -> None:
+    ours, other = _pair(2, 1, True, 7, -9, True, False)
+    store = tmp_path / "TS_01_tomogram.zarr"
+    zarr.save(store, ours)
+    registry = ArtifactRegistry.empty()
+    registry.add(
+        Artifact(
+            id="TS_01:tomogram:fine:bin4",
+            kind=ArtifactKind.TOMOGRAM,
+            path=store,
+            shape=SHAPE,
+            dtype="float32",
+            axis_order=AxisOrder.ZYX,
+            pixel_spacing_angstrom=VOXEL,
+            parameters={"tilt_series_id": "TS_01"},
+        )
+    )
+    registry_path = tmp_path / "artifacts.json"
+    registry.write(registry_path)
+    authors = tmp_path / "1680.rec"
+    with mrcfile.new(authors) as mrc:
+        mrc.set_data(other)
+        mrc.voxel_size = VOXEL
+        mrc.header.label[0] = b"clip: rotx - rotation by -90 around X"
+        mrc.header.nlabl = 1
+    out = tmp_path / "compare.pdf"
+
+    argv = ["--registry", str(registry_path), "--label", "authors", "--out", str(out)]
+    status = compare_tomograms.main([*argv, "--pair", f"TS_01:tomogram:fine:bin4={authors}"])
+
+    assert status == 0
+    assert out.read_bytes().startswith(b"%PDF")
+    printed = capsys.readouterr().out
+    assert "turned 90 degrees, mirrored in x, shifted by (7, -9)" in printed
+    assert "upside down" in printed
+    assert "the two have the same hand" in printed
+    assert "wrote" in printed
+
+    # A tomogram the registry does not hold is refused with the series' tomograms.
+    status = compare_tomograms.main([*argv, "--pair", f"TS_01:tomogram:fine:bin8={authors}"])
+    assert status == 1
+    assert "tomograms of TS_01: TS_01:tomogram:fine:bin4" in capsys.readouterr().err
+
+    # Another voxel size is refused rather than resampled.
+    with mrcfile.open(authors, mode="r+") as mrc:
+        mrc.voxel_size = 2 * VOXEL
+    status = compare_tomograms.main([*argv, "--pair", f"TS_01:tomogram:fine:bin4={authors}"])
+    assert status == 1
+    assert "does not resample" in capsys.readouterr().err
+
+
+def test_shifts_found_on_reduced_images_are_given_in_voxels(monkeypatch) -> None:
+    """With registration on images reduced by 2, the shift still comes back in voxels."""
+
+    monkeypatch.setattr(compare_tomograms, "TARGET_PX", 64)
+    ours, other = _pair(3, 1, False, 8, -10, False, False)
+
+    plane, depths = compare_tomograms.compare(ours, other, VOXEL)
+
+    assert (plane.turns, plane.mirror, plane.dy, plane.dx) == (1, False, 8, -10), plane
+    assert [b - a for a, b in zip(depths.ours, depths.other, strict=True)] == [Z_OFFSET] * 3
