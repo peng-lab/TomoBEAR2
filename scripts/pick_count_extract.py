@@ -165,6 +165,14 @@ def extract(*, executable: Path, job: Path, scores: Path, angles: Path, whitenin
             number: int, diameter: float, log: Path) -> Path:
     """pytom's extraction in `work`, as the masked lane's: top `number`, no floor."""
 
+    # pytom runs in `work`, so every path it is given is absolute. The sbatch passes
+    # a relative --project and the registry records relative paths, which pytom
+    # read from `work` and did not find (jobs 45609146_0-3, Munich, 28 December 2026).
+    work = work.absolute()
+    if whitening is not None:
+        whitening = whitening.absolute()
+    if executable.parent != Path("."):  # a bare name is looked up on PATH
+        executable = executable.absolute()
     work.mkdir(parents=True)
     tomogram_mrc = work / f"{series}.mrc"
     _write_zarr_to_mrc(tomogram.path, tomogram_mrc, voxel_spacing_angstrom=voxel)
