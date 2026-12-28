@@ -20,6 +20,8 @@ the page answers through it, prints the link and opens the browser. Anything a
 site needs is passed on: `--sbatch-arg=--partition=cpu_p --sbatch-arg=--qos=cpu_normal`
 in Munich.
 
+- Without `--lane` the page opens at the list of the clone's projects; `--projects`
+  does so when a lane is remembered for this host.
 - The settings are remembered per host in `~/.config/tomobear/open_dashboard.json`,
   so the next time `./scripts/open_dashboard --ssh <host>` is enough, and with one
   host, `./scripts/open_dashboard`.
@@ -1106,3 +1108,52 @@ Tests: tests/test_dashboard_launch.py, the job script in a stand-in clone (kept 
 cryoet-pipeline and tomobear; activated when submitted without it, from another
 environment, or with another python first on PATH); 4 of 4 mutants caught; 108 with
 test_dashboard and test_rename_to_tomobear.
+
+**2026-12-28: every project, branch and step, by the design of 27 December.** The page
+was one lane's. It now opens any project of the clone (`outputs/`, or a folder by its
+path) at an address of its own: `#<project>/<branch>`, then `/step/<step>`,
+`/series/<series>`, `/mra/<run>`, `/fsc/<name>` or `/journal`; `#new` starts from raw
+data. The server answers for a branch under `/p/<project>/<branch>/…`, with the same
+routes as before, so an address of a server started for a lane still works.
+
+- **A branch is a label.** `workspace.py` finds the lane configs whose `[run] project` is
+  the folder (`configs/lanes/`, then the project's own `configs/`); the first config of a
+  label is its lane. A lane that works in another lane's tomograms
+  (`tomogram_variant`) leaves the graph at that lane's tomogram, or at its membranes when
+  it picks inside them. The states are `show_project.py`'s. A config with a key this
+  clone's code does not read is followed without that key, and the page names it.
+- **Project page.** The graph, one square a tilt-series (bars above 12), what needs a
+  look with like messages joined, the table of series and steps, the Slurm jobs.
+- **Step page.** One step over every series: charts, the numbers, the step's settings in
+  this branch, its QC messages; for picking the scores on one axis with a threshold that
+  changes nothing by itself.
+- **Series page.** Every step of one series, and the PDF report's own pages as pictures
+  where the page has no interactive form.
+- **MRA page.** Which particles the run took, by series, counted in its setup table; the
+  journal's reason; the iterations; its config against the lane's.
+- **New project.** `show_folder.py --json` and `show_tilts.py --json <folder>` (new) on a
+  folder; the previews go to `outputs/.dashboard/previews`, nothing beside the data.
+- **Actions** (a new branch, a changed setting, a first config, a PDF) write the question
+  into the chat; the person reads it and sends it. The page writes no config, registry
+  or journal.
+
+Not built from the design: where the particles of each class sit, a comparison of two
+branches, cancelling a job, "Open in 3dmod", writing a config by hand in the page.
+
+A cold node froze the server: reading the first numbers imports scipy, matplotlib and
+pyarrow, and Python holds its lock while it loads a compiled library, so on cpusrv05 and
+cpusrv08 nothing was answered for over two minutes, not even the poll. A child process now
+imports them first (`programs.py`) and the requests that need them wait for it; the
+status answered in 0.02 to 0.1 s meanwhile. On cpusrv36 the first MRA page still waited
+46 s for the libraries.
+
+Checked in Munich through the launcher, without a lane, on hiv, hiv5 and ribo2: the
+pages above with no error in the console, Mol\* on a class of bin8-ssn, and the
+new-project page on the frames of EMPIAR-10164 (31 s; 63 s for the raw tilts of TS_01,
+axis 85.8° beside the mdoc's 85.3°). Not run on MAX. No question was sent to the assistant
+from the new pages, and no job was submitted from them.
+
+Tests: tests/test_dashboard_workspace.py (22; 15 of 15 mutants caught, one of them only
+after its test was made stricter) and one of `show_tilts.py --json`. The page's
+JavaScript has no tests of its own: it was looked at in a browser, where a table that
+was missing on every project page was found late.

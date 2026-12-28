@@ -5,6 +5,7 @@ axis at a known IMOD angle: the axis the tilts give must come back, the beads
 must be counted and a slab without them must give none.
 """
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -370,3 +371,22 @@ def test_the_default_pdf_is_named_after_the_folder_and_its_series():
     assert show_tilts.default_out("frames", ["1", "2", "3", "4", "5"]) == (
         tilt_previews / "frames_5-series.pdf")
     assert show_tilts.default_out("TS_1002", ["TS_1002"]) == tilt_previews / "TS_1002.pdf"
+
+
+def test_json_gives_the_page_its_numbers_and_pictures(tmp_path, capsys):
+    folder = _tiff_folder(tmp_path, axis_deg=84.0, beads=25)
+    out = tmp_path / "preview"
+
+    status = show_tilts.main([str(folder), "--pattern", PATTERN, "--json", str(out)])
+
+    printed = capsys.readouterr().out
+    assert status == 0, printed
+    document = json.loads(printed)  # nothing else on stdout
+    assert document["failures"] == [] and len(document["series"]) == 1
+    row = document["series"][0]
+    assert row["series"] == "039" and row["tilts"] == len(ANGLES)
+    assert abs(row["axis_deg"] - 84.0) <= 3.0
+    assert (out / "tilts.pdf").read_bytes().startswith(b"%PDF")
+    assert (out / row["picture"]).read_bytes().startswith(b"\x89PNG")
+    assert sorted(path.name for path in folder.iterdir()) == sorted(
+        path.name for path in folder.glob("*.tif"))

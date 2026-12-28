@@ -113,9 +113,13 @@ def settings(args: argparse.Namespace, config: Dict[str, Any]) -> Dict[str, Any]
     chosen = {key: given[key] if given[key] is not None else saved.get(key)
               for key in REMEMBERED}
     chosen["ssh"] = ssh
-    for key in ("repo", "lane"):
-        if not chosen[key]:
-            raise Failure(f"no --{key} for {ssh}: give it once, it is remembered after")
+    if args.projects:  # the list of projects, whatever lane was remembered
+        if args.lane or args.variant or args.mra:
+            raise Failure("--projects opens the list of projects: leave out --lane, --variant "
+                          "and --mra")
+        chosen.update(lane=None, variant=None, mra=None)
+    if not chosen["repo"]:
+        raise Failure(f"no --repo for {ssh}: give it once, it is remembered after")
     chosen["sbatch"] = list(chosen["sbatch"] or [])
     return chosen
 
@@ -172,7 +176,8 @@ def cluster_command(chosen: Dict[str, Any], action: str, wait: float, job: str =
 
     helper = ["python", "scripts/dashboard_server.py", action]
     if action in ("ensure", "stop"):
-        helper += ["--lane", chosen["lane"]]
+        if chosen.get("lane"):
+            helper += ["--lane", chosen["lane"]]
         if chosen.get("variant"):
             helper += ["--variant", chosen["variant"]]
         if chosen.get("mra"):
@@ -408,7 +413,8 @@ def open_browser(url: str) -> None:
 
 def start(args: argparse.Namespace, chosen: Dict[str, Any], control: str
           ) -> tuple:
-    say(f"asking {chosen['ssh']} for the server of {chosen['lane']} in {chosen['repo']}")
+    say(f"asking {chosen['ssh']} for the server of {chosen['lane'] or 'the projects'} "
+        f"in {chosen['repo']}")
     record = on_cluster(chosen, control, "ensure", args.wait)
     state = record.get("state")
     if state == "failed":
@@ -501,7 +507,10 @@ def arguments() -> argparse.ArgumentParser:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ssh", help="the login node, as a Host of ~/.ssh/config")
     parser.add_argument("--repo", help="the clone on the cluster, an absolute path")
-    parser.add_argument("--lane", help="the lane config, relative to the clone")
+    parser.add_argument("--lane", help="the lane config to open at, relative to the clone; "
+                        "without one, the page opens at the list of projects")
+    parser.add_argument("--projects", action="store_true",
+                        help="open at the list of projects, not at the remembered lane")
     parser.add_argument("--variant", default=None, help="label of the picks, instead of the lane's")
     parser.add_argument("--mra", default=None, help="folder of classification runs, if not "
                         "<project>/mra")

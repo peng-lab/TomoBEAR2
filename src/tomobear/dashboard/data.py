@@ -39,7 +39,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from PIL import Image
@@ -71,6 +71,12 @@ MAX_PAGE_PX = 1024
 """Pictures larger than this are block-averaged down; a bin8 tomogram is not."""
 
 PICTURE_NAME = re.compile(r"^(?:(?:xy|xz)_\d{3}|pick_\d+|template)\.png$")
+
+PAGE_NAME = re.compile(r"^[a-z0-9-]+\.png$")
+"""A page of the PDF as a picture: its label, as numbers.report_pages writes it."""
+
+PAGE_DPI = 130
+DRAWING = threading.Lock()
 
 MAP_FILES = ("template.mrc", "mask.mrc")
 """The maps a page may ask for, served as their files are, for Mol\\*."""
@@ -498,6 +504,7 @@ class ResultsProject:
         self.variant = variant
         self.max_px = max_px
         self._series: dict[str, _Series] = {}
+        self._pages: dict[str, tuple[str, dict[str, Any]]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
 
@@ -686,6 +693,52 @@ class ResultsProject:
                                              int(found.group(1)))
             partial = path.with_name(path.name + ".partial")
             partial.write_bytes(png_bytes(image, limits))
+            partial.replace(path)
+        return path.read_bytes()
+
+    # ---- pages of the PDF, as pictures ---------------------------------------------
+
+    def page_picture(self, name: str, key: str, file: str) -> bytes:
+        """One page of the PDF report for a series, drawn by the report's own function:
+        what the page has no viewer of its own for (membranes, the correlation map, the
+        gallery). `file` is the page's label as numbers.py lists it, `key` its key."""
+
+        import matplotlib
+
+        from tomobear.dashboard.numbers import report_pages, series_key
+
+        if not PAGE_NAME.match(file):
+            raise KeyError(f"no page {file}")
+        manifest = self._manifests().get(name)
+        if manifest is None:
+            raise KeyError(f"no series {name} in {self.project / 'manifests'}")
+        path = self.cache_dir / name / f"pages-{key}" / file
+        if path.is_file():
+            return path.read_bytes()
+        registry = self._registry()
+        if series_key(registry, name, self.variant) != key:
+            raise KeyError(f"{name} has new results since this page was loaded; reload it")
+        with DRAWING:  # one figure at a time: matplotlib's settings are the process's
+            if path.is_file():
+                return path.read_bytes()
+            known = self._pages.get(name)
+            if known is None or known[0] != key:
+                report = load_series(registry, self._resolve(registry, manifest))
+                known = (key, report_pages(report))
+                self._pages = {name: known}  # one series at a time: a report holds its volumes
+            page = known[1].get(file.removesuffix(".png"))
+            if page is None:
+                raise KeyError(f"{name} has no page {file}")
+            from tomobear.reports import style
+
+            buffer = io.BytesIO()
+            with matplotlib.rc_context(cast(Any, style.RC)):
+                figure = page.build()
+                style.tidy_figure_text(figure)
+                figure.savefig(buffer, format="png", dpi=PAGE_DPI)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_name(path.name + ".partial")
+            partial.write_bytes(buffer.getvalue())
             partial.replace(path)
         return path.read_bytes()
 

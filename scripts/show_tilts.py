@@ -23,7 +23,11 @@ tomobear.reports.tilts.
 Without --series or --all, only the first series is read: on K3 TIFF movies a
 series is about nine gigabytes to read.
 
-Writes only the PDF, by default outputs/tilt-previews/<folder>_<series>.pdf, or
+With --json <folder>, for the results page: the numbers as JSON on stdout, what it
+says on the way on stderr, and into that folder the PDF (tilts.pdf) and each series'
+tilt nearest 0° (zero_<n>.png).
+
+Otherwise it writes only the PDF, by default outputs/tilt-previews/<folder>_<series>.pdf, or
 <series>.pdf for a stack.
 Exit status: 0 when every series asked for was drawn; 1 when one was refused or
 failed (the PDF still holds the others); 2 for arguments that cannot work.
@@ -32,6 +36,8 @@ failed (the PDF still holds the others); 2 for arguments that cannot work.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -39,7 +45,10 @@ from datetime import date
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Any
 
+import numpy as np
+from PIL import Image
 from pydantic import ValidationError
 
 from tomobear.external_stack import check_external_tilt_stack
@@ -49,13 +58,14 @@ from tomobear.project import (
     load_tilt_series_manifest,
     validate_tilt_series_manifest,
 )
+from tomobear.reports.imaging import display_range, smooth
 from tomobear.reports.tilts import (
     beads_line,
     measured_axis_line,
     recorded_axis_line,
     write_tilt_preview,
 )
-from tomobear.tilt_preview import SeriesPreview, preview_series
+from tomobear.tilt_preview import SeriesPreview, flatten, preview_series, typical_diameter
 
 ROOT = Path(__file__).resolve().parents[1]
 # init never writes here; ProjectConfig only needs a path.
@@ -76,6 +86,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="a series to read; repeat for more (a stack's id: its name)")
     parser.add_argument("--all", action="store_true", help="read every series found")
     parser.add_argument("--out", type=Path, help="the PDF to write")
+    parser.add_argument("--json", type=Path, metavar="FOLDER",
+                        help="print the numbers as JSON; the PDF and pictures go to FOLDER")
     return parser.parse_args(argv)
 
 
@@ -183,12 +195,53 @@ def default_out(label: str, series: list[str]) -> Path:
     return Path("outputs") / "tilt-previews" / f"{stem}.pdf"
 
 
+def as_document(previews: list[SeriesPreview], failures: list[str], folder: Path
+                ) -> dict[str, Any]:
+    """The previews' numbers, their zero tilts written beside them as pictures."""
+
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for number, preview in enumerate(previews):
+        image = smooth(flatten(preview.zero.image).astype(np.float32))
+        low, high = display_range([image])
+        grey = np.clip((image - low) / max(high - low, 1e-9), 0.0, 1.0)
+        # Row 0 at the bottom, as the PDF and 3dmod draw it.
+        picture = Image.fromarray(np.round(255 * grey).astype(np.uint8)[::-1])
+        picture.thumbnail((480, 480))
+        picture.save(folder / f"zero_{number}.png")
+        rows.append({
+            "series": preview.series, "tilts": len(preview.angles_deg),
+            "angles": [min(preview.angles_deg), max(preview.angles_deg)],
+            "pixel_angstrom": preview.raw_pixel_angstrom,
+            "beads": len(preview.bead_like), "bead_nm": typical_diameter(preview.spots),
+            "axis_deg": preview.axis.angle_deg, "axis_line": measured_axis_line(preview),
+            "recorded_deg": preview.recorded.angle_deg, "notes": preview.notes,
+            "picture": f"zero_{number}.png",
+        })
+    return {"series": rows, "failures": failures}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.json is not None:
+        if args.out is not None:
+            print("show_tilts.py: --json names the folder the PDF goes to; leave out --out",
+                  file=sys.stderr)
+            return 2
+        args.out = args.json / "tilts.pdf"
+        with contextlib.redirect_stdout(sys.stderr):
+            code, previews, failures = run(args)
+            document = as_document(previews, failures, args.json)
+        print(json.dumps(document))
+        return code
+    return run(args)[0]
+
+
+def run(args: argparse.Namespace) -> tuple[int, list[SeriesPreview], list[str]]:
     problem = _problem(args)
     if problem is not None:
         print(f"show_tilts.py: {problem}", file=sys.stderr)
-        return 2
+        return 2, [], [problem]
     previews: list[SeriesPreview] = []
     failures: list[str] = []
     if args.stack is not None:
@@ -203,14 +256,14 @@ def main(argv: list[str] | None = None) -> int:
     for failure in failures:
         print(f"not drawn: {failure}")
     if not previews:
-        return 1
+        return 1, [], failures
     out = args.out or default_out(label, [preview.series for preview in previews])
     outcome = write_tilt_preview(out, previews, label=label,
                                  written=date.today().isoformat(), software=_software())
     for problem_line in outcome.problems:
         print(f"page not drawn: {problem_line}")
     print(f"pdf: {outcome.path} ({outcome.pages} pages)")
-    return 1 if failures or outcome.problems else 0
+    return (1 if failures or outcome.problems else 0), previews, failures
 
 
 if __name__ == "__main__":

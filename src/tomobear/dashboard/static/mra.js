@@ -12,7 +12,7 @@ const channelColour = (channel) => CHANNEL_COLOURS[(channel - 1) % CHANNEL_COLOU
 const hexNumber = (hex) => parseInt(hex.slice(1), 16);
 const inkColour = () => getComputedStyle(document.body).color;
 
-const mra = { run: null, base: "", iteration: 0, section: 0, sprites: new Map() };
+const mra = { ticket: 0, from: "", members: null, run: null, base: "", iteration: 0, section: 0, sprites: new Map() };
 
 // ---- a run -------------------------------------------------------------------------
 
@@ -20,28 +20,31 @@ const mra = { run: null, base: "", iteration: 0, section: 0, sprites: new Map() 
 // section stay where they were; an iteration that was the last follows the new last one.
 async function loadRun(name, keep = false) {
   loadRunStatus(name);
-  const ticket = ++live.loads;
-  const before = keep && mra.run && mra.name === name
+  const ticket = ++mra.ticket;
+  const from = live.base;
+  const before = keep && mra.run && mra.name === name && mra.from === from
     ? { key: mra.run.key, iteration: mra.iteration, last: mra.iteration === mra.run.iterations.length - 1,
       section: mra.section }
     : null;
   if (!before) {
     setStatus(`Reading ${name}.`);
     $("mra-classes").replaceChildren();
+    $("mra-progress").hidden = true;
   }
   let run;
   try {
-    run = await api(`/api/mra/${encodeURIComponent(name)}`);
+    run = await api(`${from}/api/mra/${encodeURIComponent(name)}`);
   } catch (error) {
-    if (ticket !== live.loads) return;
+    if (ticket !== mra.ticket) return;
     setStatus(`${name}: ${error.message}` + (before ? " The page shows what it last read." : ""), true);
     return;
   }
-  if (ticket !== live.loads || $("series").value !== `mra/${name}`) return; // overtaken
+  if (ticket !== mra.ticket) return; // overtaken
   if (before && before.key === run.key) return;
   mra.run = run;
   mra.name = name;
-  mra.base = `/mra/${encodeURIComponent(name)}/${run.key}/`;
+  mra.from = from;
+  mra.base = `${from}/mra/${encodeURIComponent(name)}/${run.key}/`;
   mra.sprites = new Map();
   const last = run.iterations.length - 1;
   mra.iteration = before && !before.last ? Math.min(before.iteration, last) : last;
@@ -136,6 +139,7 @@ function renderIteration() {
   $("mra-classes").replaceChildren(...iteration.classes.map((one) => classCard(iteration, one)));
   updateSectionLabel();
   drawSizes();
+  if (typeof drawIterations === "function") drawIterations(); // steps.js: the table's row
 }
 
 function describeClass(iteration, one) {
@@ -371,19 +375,23 @@ $("mra-section").addEventListener("input", (event) => {
 
 // ---- an FSC ------------------------------------------------------------------------
 
-const fscView = { doc: null };
+const fscView = { ticket: 0, from: "", doc: null };
 
 async function loadFsc(name) {
+  const ticket = ++fscView.ticket;
+  const from = live.base;
+  $("fsc-title").textContent = name;
   setStatus(`Reading ${name}.`);
   let doc;
   try {
-    doc = await api(`/api/fsc/${encodeURIComponent(name)}`);
+    doc = await api(`${from}/api/fsc/${encodeURIComponent(name)}`);
   } catch (error) {
     setStatus(`${name}: ${error.message}`, true);
     return;
   }
-  if ($("series").value !== `fsc/${name}`) return;
+  if (ticket !== fscView.ticket) return;
   fscView.doc = doc;
+  fscView.from = from;
   showFscFacts();
   $("fsc-caption").textContent =
     "The curve with the halves' alignment mask applied, read where it falls through 0.5 and " +
@@ -558,7 +566,7 @@ $("fsc-show-3d").addEventListener("click", async () => {
   const doc = fscView.doc;
   const note = $("fsc-3d-note");
   note.textContent = "Loading Mol*…";
-  const base = `/fsc/${encodeURIComponent(doc.name)}/${doc.key}/`;
+  const base = `${fscView.from}/fsc/${encodeURIComponent(doc.name)}/${doc.key}/`;
   const level = doc.protein_sign;
   const volumes = [{ url: `${base}mean.mrc`, type: "relative", value: level, color: 0xfacc15 }];
   if (doc.maps.includes("mask.mrc")) {
@@ -615,11 +623,11 @@ function nearTime(iso) {
 async function loadRunStatus(name) {
   let answer;
   try {
-    answer = await api(`/api/mra-status/${encodeURIComponent(name)}`);
+    answer = await api(at(`/api/mra-status/${encodeURIComponent(name)}`));
   } catch (error) {
     return; // the run's own view says what is wrong; this line is extra
   }
-  if ($("series").value !== `mra/${name}`) return;
+  if (!live.place || live.place.kind !== "mra" || live.place.target !== name) return;
   const status = answer.data;
   const holder = $("mra-progress");
   if (!status) {

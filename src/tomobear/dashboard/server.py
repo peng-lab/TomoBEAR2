@@ -24,10 +24,18 @@ or Deny to a client's question. A POST needs the cookie too, JSON as its type, a
 the browser names the page it comes from (Origin), this server's own page: another
 site open in the same browser cannot ask in the person's name. GET
 /api/chat/<id>/events?after=n takes a stream up again, after a page was reloaded.
+
+A server with a workspace (workspace.py) answers for every project of its clone:
+/api/workspace lists them, /api/project/<name> is one project's page, and every address
+above it serves for the server's own lane serves another project's branch under
+/p/<project>/<branch>/, as /p/hiv5/bin8/api/series/TS_01. POST /api/open takes a
+project by its folder; POST /api/look and /api/tilts read a folder of raw data with
+scripts/show_folder.py and scripts/show_tilts.py, which write nothing beside it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import math
@@ -46,11 +54,17 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from tomobear.dashboard.chat import ChatError, ChatService
 from tomobear.dashboard.data import ResultsProject
 from tomobear.dashboard.mra import ClassificationRuns
-from tomobear.dashboard.records import SERVICE
-from tomobear.dashboard.status import LaneStatus
+from tomobear.dashboard.programs import Programs
+from tomobear.dashboard.records import SERVICE, records_dir
+from tomobear.dashboard.status import LaneStatus, Snapshot, script_runner
+from tomobear.dashboard.workspace import Place, Workspace
 
 STATIC = Path(__file__).with_name("static")
 STATIC_FILES = {
+    "shell.js": "text/javascript; charset=utf-8",
+    "project.js": "text/javascript; charset=utf-8",
+    "steps.js": "text/javascript; charset=utf-8",
+    "newproject.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "mra.js": "text/javascript; charset=utf-8",
     "ctf.js": "text/javascript; charset=utf-8",
@@ -75,6 +89,10 @@ READ_WAIT_SECONDS = 600.0
 """How long a request for the project waits for the server's first reading of it."""
 
 MAX_BODY_BYTES = 256 * 1024
+TILTS_SECONDS = 3600.0
+"""How long reading raw tilts may take: about nine gigabytes a K3 series."""
+PREVIEW_FILE = re.compile(r"^(?:tilts\.pdf|zero_\d+\.png)$")
+
 STREAM_SECONDS = 3600.0
 """How long one answer streams before the page takes it up again (events?after=n)."""
 HEARTBEAT_SECONDS = 15.0
@@ -84,10 +102,11 @@ HEARTBEAT_SECONDS = 15.0
 class ResultsServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], project: ResultsProject, token: str,
+    def __init__(self, address: tuple[str, int], project: ResultsProject | None, token: str,
                  assets: Path | None = None,
                  classification: ClassificationRuns | None = None,
-                 status: LaneStatus | None = None, chat: ChatService | None = None) -> None:
+                 status: LaneStatus | None = None, chat: ChatService | None = None,
+                 workspace: Workspace | None = None, programs: Programs | None = None) -> None:
         super().__init__(address, ResultsHandler)
         self.project = project
         self.token = token
@@ -95,6 +114,11 @@ class ResultsServer(ThreadingHTTPServer):
         self.classification = classification
         self.status = status
         self.chat = chat
+        self.workspace = workspace
+        self.programs = programs
+        self.looks: dict[str, Snapshot] = {}
+        """What a person asked to be read of a folder of raw data, by its arguments."""
+        self.looks_guard = threading.Lock()
         self.read = threading.Event()
         """Set once the project has been read the first time (serve_results.warm_up);
         a server made without that step counts as read."""
@@ -119,6 +143,31 @@ class ResultsServer(ThreadingHTTPServer):
 class ResultsHandler(BaseHTTPRequestHandler):
     server: ResultsServer
     server_version = "tomobear-results"
+    place: Place | None = None
+    """The branch a /p/<project>/<branch>/ address names; else the server's own."""
+
+    @property
+    def _results(self) -> ResultsProject:
+        found = self.place.results if self.place is not None else self.server.project
+        if found is None:
+            raise KeyError("this server was started without a lane: name a project, as "
+                           "/p/<project>/<branch>/")
+        return found
+
+    @property
+    def _runs(self) -> ClassificationRuns | None:
+        return (self.place.classification if self.place is not None
+                else self.server.classification)
+
+    @property
+    def _lane(self) -> LaneStatus | None:
+        return self.place.status if self.place is not None else self.server.status
+
+    @property
+    def _workspace(self) -> Workspace:
+        if self.server.workspace is None:
+            raise KeyError("this server serves one project, not a workspace")
+        return self.server.workspace
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         """One line per answer, when it is sent: the clock, the client, the request, the
@@ -126,7 +175,8 @@ class ResultsHandler(BaseHTTPRequestHandler):
         answer is ready, so a page waiting on a request shows nothing here until then.
         The polls every open page makes are left out while they succeed."""
 
-        if (urlsplit(getattr(self, "path", "")).path in QUIET_PATHS
+        path = urlsplit(getattr(self, "path", "")).path
+        if ((path in QUIET_PATHS or (path.startswith("/p/") and path.endswith("/api/status")))
                 and getattr(self, "_status", None) == HTTPStatus.OK):
             return
         began = getattr(self, "_began", None)
@@ -191,8 +241,15 @@ class ResultsHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
 
     def _route(self, path: str) -> None:
-        project = self.server.project
         parts = [unquote(part) for part in path.split("/") if part]
+        self.place = None
+        if parts[:1] == ["p"] and len(parts) > 3:
+            self.place = self._workspace.place(parts[1], parts[2])
+            parts = parts[3:]
+        if self.server.programs is not None and _needs_programs(parts):
+            self.server.programs.wait()
+        if parts and self._workspace_get(parts):
+            return
         if not parts:
             self._file(STATIC / "index.html", "text/html; charset=utf-8")
         elif parts[0] == "static" and len(parts) == 2 and parts[1] in STATIC_FILES:
@@ -205,10 +262,11 @@ class ResultsHandler(BaseHTTPRequestHandler):
             self._bytes(HTTPStatus.OK, (self.server.assets / name).read_bytes(),
                         VIEWER_FILES[name], cache="private, max-age=31536000, immutable")
         elif parts == ["api", "project"]:
-            self.server.read.wait(READ_WAIT_SECONDS)
-            classification = self.server.classification
+            if self.place is None:
+                self.server.read.wait(READ_WAIT_SECONDS)
+            classification = self._runs
             self._json(HTTPStatus.OK, {
-                **project.overview(),
+                **self._results.overview(),
                 "viewer3d": self.server.viewer_available,
                 "classification": classification.listing() if classification else None,
                 "classification_revision": classification.revision() if classification else None,
@@ -218,33 +276,124 @@ class ResultsHandler(BaseHTTPRequestHandler):
         elif parts[0] == "api" and parts[1:2] in (["chat"], ["chats"]):
             self._chat_get(parts)
         elif parts[0] == "api" and len(parts) == 4 and parts[1] == "failure":
-            if self.server.status is None:
+            if self._lane is None:
                 raise KeyError("this server follows no lane")
-            self._json(HTTPStatus.OK, self.server.status.failure(parts[2], parts[3]))
+            self._json(HTTPStatus.OK, self._lane.failure(parts[2], parts[3]))
         elif parts[0] == "api" and len(parts) == 3 and parts[1] == "mra-status":
             # Where a classification run stands (show_mra.py), asked while a page shows it.
-            runs = self.server.classification
-            if runs is None or self.server.status is None or not runs.has_run(parts[2]):
+            runs = self._runs
+            if runs is None or self._lane is None or not runs.has_run(parts[2]):
                 raise KeyError(f"no classification run {parts[2]}")
-            self._json(HTTPStatus.OK, self.server.status.mra(runs.folder / parts[2]))
+            self._json(HTTPStatus.OK, self._lane.mra(runs.folder / parts[2]))
         elif parts[0] == "api" and len(parts) == 3 and parts[1] == "ctf":
-            self._json(HTTPStatus.OK, project.ctf(parts[2]))
+            self._json(HTTPStatus.OK, self._results.ctf(parts[2]))
         elif parts[0] == "api" and len(parts) == 3 and parts[1] == "series":
-            self._json(HTTPStatus.OK, project.series(parts[2]))
+            self._json(HTTPStatus.OK, self._results.series(parts[2]))
         elif (parts[0] == "api" and len(parts) == 3 and parts[1] in {"mra", "fsc"}) \
                 or parts[0] in {"mra", "fsc"}:
             self._classification(parts)
         elif parts[0] == "map" and len(parts) == 4:
-            map_path = project.map_file(parts[1], parts[2], parts[3])
+            map_path = self._results.map_file(parts[1], parts[2], parts[3])
             self._bytes(HTTPStatus.OK, map_path.read_bytes(), "application/octet-stream",
                         cache="no-store")
         elif parts[0] == "img" and len(parts) == 4:
-            body = project.picture(parts[1], parts[2], parts[3])
+            body = self._results.picture(parts[1], parts[2], parts[3])
             # The key is in the path, so a picture at a path never changes.
+            self._bytes(HTTPStatus.OK, body, "image/png",
+                        cache="private, max-age=31536000, immutable")
+        elif parts[0] == "page" and len(parts) == 4:
+            body = self._results.page_picture(parts[1], parts[2], parts[3])
             self._bytes(HTTPStatus.OK, body, "image/png",
                         cache="private, max-age=31536000, immutable")
         else:
             raise KeyError(f"nothing at {path}")
+
+    # ---- the workspace (workspace.py) ------------------------------------------------
+
+    def _workspace_get(self, parts: list[str]) -> bool:
+        """The addresses that name a project themselves; False for any other."""
+
+        if parts == ["api", "workspace"]:
+            self._json(HTTPStatus.OK, {
+                **self._workspace.listing(), "viewer3d": self.server.viewer_available,
+                "chat": self.server.chat is not None})
+        elif parts[:2] == ["api", "project"] and len(parts) == 3:
+            self._json(HTTPStatus.OK, self._workspace.document(parts[2]))
+        elif parts[:2] == ["api", "journal"] and len(parts) == 3:
+            self._json(HTTPStatus.OK, self._workspace.journal(parts[2]))
+        elif parts[:2] == ["api", "numbers"] and len(parts) == 4:
+            programs = self.server.programs
+            self._json(HTTPStatus.OK, {**self._workspace.numbers(parts[2], parts[3]),
+                                       "programs": programs is None or programs.ready})
+        elif parts[:2] == ["api", "members"] and len(parts) == 5:
+            self._json(HTTPStatus.OK, self._workspace.members(parts[2], parts[3], parts[4]))
+        elif parts[0] == "pdf" and len(parts) > 2:
+            path = self._workspace.pdf(parts[1], "/".join(parts[2:]))
+            self._bytes(HTTPStatus.OK, path.read_bytes(), "application/pdf", cache="no-store")
+        elif parts[0] == "preview" and len(parts) == 3:
+            if not re.fullmatch(r"[0-9a-f]{16}", parts[1]) or not PREVIEW_FILE.match(parts[2]):
+                raise KeyError("no such preview")
+            path = self._previews() / parts[1] / parts[2]
+            if not path.is_file():
+                raise KeyError("no such preview")
+            self._bytes(HTTPStatus.OK, path.read_bytes(),
+                        "application/pdf" if parts[2].endswith(".pdf") else "image/png",
+                        cache="no-store")
+        else:
+            return False
+        return True
+
+    def _previews(self) -> Path:
+        return records_dir(self._workspace.root) / "previews"
+
+    def _workspace_post(self, parts: list[str], body: dict[str, Any]) -> bool:
+        """What a page sends beside the chat's questions; False for any other address."""
+
+        if parts == ["api", "open"]:
+            self._json(HTTPStatus.OK, {"name": self._workspace.open(str(body.get("path", "")))})
+        elif parts in (["api", "look"], ["api", "tilts"]):
+            self._json(HTTPStatus.OK, self._look(parts[1], body))
+        else:
+            return False
+        return True
+
+    def _look(self, what: str, body: dict[str, Any]) -> dict[str, Any]:
+        """show_folder.py or show_tilts.py on a folder of raw data, in a thread: the page
+        asks again until it is read. The same question again takes the answer it had,
+        unless `again` is true."""
+
+        text = str(body.get("folder", "")).strip()
+        if not text:
+            raise KeyError("give the folder of the data")
+        root = self._workspace.root
+        folder = Path(text).expanduser()
+        folder = folder if folder.is_absolute() else root / folder
+        if not folder.is_dir():
+            raise KeyError(f"no folder {folder}")
+        options = []
+        for name in ("pattern", "mdocs"):
+            value = str(body.get(name) or "").strip()
+            if value:
+                options.append(f"--{name}={value}")
+        runner = self._workspace.runner
+        if what == "look":
+            arguments = [str(root / "scripts" / "show_folder.py"), str(folder), *options,
+                         "--json"]
+            key = ""
+        else:
+            key = hashlib.sha256(json.dumps([str(folder), *options]).encode()).hexdigest()[:16]
+            arguments = [str(root / "scripts" / "show_tilts.py"), str(folder), *options,
+                         "--json", str(self._previews() / key)]
+            if body.get("all"):
+                arguments.append("--all")
+        if runner is None:
+            runner = script_runner(root) if what == "look" else script_runner(root, TILTS_SECONDS)
+        with self.server.looks_guard:
+            known = self.server.looks.get("\0".join(arguments))
+            if known is None or (body.get("again") and not known.running):
+                known = Snapshot(arguments, runner, every=float("inf"))
+                self.server.looks["\0".join(arguments)] = known
+        return {**known.ask(), "preview": key, "folder": str(folder)}
 
     # ---- the chat (chat.py) ----------------------------------------------------------
 
@@ -303,6 +452,8 @@ class ResultsHandler(BaseHTTPRequestHandler):
             return
         parts = [unquote(part) for part in url.path.split("/") if part]
         try:
+            if self._workspace_post(parts, body):
+                return
             chats = self._chats()
             if parts == ["api", "chat"]:
                 chat, first = chats.ask(body.get("chat") or None, str(body.get("provider", "")),
@@ -360,12 +511,12 @@ class ResultsHandler(BaseHTTPRequestHandler):
         snapshot, which never waits for Slurm (status.LaneStatus)."""
 
         server = self.server
-        classification = server.classification
+        classification = self._runs
         # No lane, no panel: a server started with --project follows nothing.
-        lane = (server.status.lane_document()
-                if server.status is not None and server.status.lane is not None else None)
+        lane = (self._lane.lane_document()
+                if self._lane is not None and self._lane.lane is not None else None)
         return {
-            "revision": server.project.revision(),
+            "revision": self._results.revision(),
             "classification_revision": classification.revision() if classification else None,
             "read": server.read.is_set(),
             "lane": lane,
@@ -375,7 +526,7 @@ class ResultsHandler(BaseHTTPRequestHandler):
     def _classification(self, parts: list[str]) -> None:
         """/api/mra/<run>, /mra/<run>/<key>/<file>, /api/fsc/<name>, /fsc/<name>/<key>/<file>."""
 
-        runs = self.server.classification
+        runs = self._runs
         if runs is None:
             raise KeyError("this server was started without a folder of classification runs")
         if parts[0] == "api" and len(parts) == 3:
@@ -411,6 +562,14 @@ class ResultsHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
+
+
+def _needs_programs(parts: list[str]) -> bool:
+    """Whether an address reads a series, a run or a table with the report's libraries."""
+
+    return parts[:1] in (["img"], ["map"], ["page"], ["mra"], ["fsc"]) or (
+        parts[:1] == ["api"] and parts[1:2] in (["series"], ["ctf"], ["mra"], ["fsc"],
+                                                ["members"]) and len(parts) > 2)
 
 
 def _finite_only(value: Any) -> Any:

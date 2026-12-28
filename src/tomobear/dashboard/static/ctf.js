@@ -3,7 +3,7 @@
 // values of an astigmatic fit, and how far the fit reached, on the fitted tilts' scale;
 // a slider over the tilts in angle order, and CTFFIND's own diagnostic for the one chosen.
 
-const ctf = { doc: null, order: [], position: 0, name: null };
+const ctf = { ticket: 0, from: "", doc: null, order: [], position: 0, name: null };
 
 const CTF_COLOURS = { noRings: "#d97706", leftOut: "#dc2626", plain: "#2563eb" };
 
@@ -20,26 +20,37 @@ function ctfColour(view) {
   return `rgb(${mix(147, 30)}, ${mix(197, 58)}, ${mix(253, 138)})`;
 }
 
+function ctfSay(text, isError = false) {
+  $("ctf-status").textContent = text;
+  $("ctf-status").classList.toggle("error", isError);
+  $("ctf-status").hidden = !text;
+}
+
 async function loadCtf(name, keep = false) {
-  const ticket = ++live.loads;
-  const before = keep && ctf.doc && ctf.name === name
+  const ticket = ++ctf.ticket;
+  const from = live.base;
+  const before = keep && ctf.doc && ctf.name === name && ctf.from === from
     ? { key: ctf.doc.key, z: ctf.doc.views[ctf.order[ctf.position]].z } : null;
-  if (!before) setStatus(`Reading the CTF of ${name}.`);
+  if (!before) {
+    ctfSay(`Reading the CTF of ${name}.`);
+    $("ctf-body").hidden = true;
+  }
   let doc;
   try {
-    doc = await api(`/api/ctf/${encodeURIComponent(name)}`);
+    doc = await api(`${from}/api/ctf/${encodeURIComponent(name)}`);
   } catch (error) {
-    if (ticket !== live.loads) return;
-    setStatus(`${name}: ${error.message}` + (before ? " The page shows what it last read." : ""),
+    if (ticket !== ctf.ticket) return;
+    ctfSay(`${name}: ${error.message}` + (before ? " The page shows what it last read." : ""),
       !before);
     if (!before) $("ctf-body").hidden = true;
     return;
   }
-  if (ticket !== live.loads || live.view !== `ctf/${name}`) return; // overtaken
+  if (ticket !== ctf.ticket) return; // overtaken
   if (before && before.key === doc.key) return;
-  setStatus("");
+  ctfSay("");
   ctf.doc = doc;
   ctf.name = name;
+  ctf.from = from;
   ctf.order = doc.views.map((_, row) => row)
     .sort((a, b) => doc.views[a].tilt_deg - doc.views[b].tilt_deg);
   const slider = $("ctf-tilt");
@@ -59,7 +70,7 @@ async function loadCtf(name, keep = false) {
 
 function fillCtfFacts() {
   const doc = ctf.doc;
-  $("ctf-title").textContent = `${doc.series} · CTF (${doc.backend})`;
+  $("ctf-title").textContent = doc.backend;
   const facts = [
     ["Fitted", doc.sampling],
     ["Microscope", [doc.voltage_kv != null ? `${doc.voltage_kv.toFixed(0)} kV` : null,
@@ -129,7 +140,7 @@ function showCtfTilt() {
   ].filter(Boolean).join(" · ");
   const image = $("ctf-diagnostic");
   if (row < doc.diagnostics) {
-    image.src = `/img/${encodeURIComponent(doc.series)}/${doc.key}/ctf_${String(row).padStart(3, "0")}.png`;
+    image.src = `${ctf.from}/img/${encodeURIComponent(doc.series)}/${doc.key}/ctf_${String(row).padStart(3, "0")}.png`;
     image.hidden = false;
     $("ctf-diagnostic-caption").textContent = `${doc.backend}'s diagnostic image of this tilt, ` +
       "on its 1st to 99th percentile, as the PDF shows three of them";
@@ -142,7 +153,7 @@ function showCtfTilt() {
 }
 
 function drawCtfCharts() {
-  if (!ctf.doc || $("ctf-view").hidden) return;
+  if (!ctf.doc || $("series-view").hidden) return;
   const doc = ctf.doc;
   const views = doc.views;
   const chosen = ctf.order[ctf.position];
@@ -208,7 +219,7 @@ function drawCtfChart(canvas, { unit, values, bars = null, line = null, atTop = 
   const text = getComputedStyle(document.body).color;
   ink.font = "11px system-ui, sans-serif";
   ink.fillStyle = text;
-  ink.strokeStyle = "#e5e7eb";
+  ink.strokeStyle = "rgba(128, 128, 128, 0.25)";
   ink.lineWidth = 1;
   // y grid and labels
   const step = niceStep((high - low) / 4);

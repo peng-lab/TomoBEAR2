@@ -1068,7 +1068,8 @@ def _shown(path: Path, root: Path) -> str:
 
 def view_note(view: str, *, root: Path, lane: Path | None, project: Path,
               series: Iterable[str], runs: Iterable[str] = (), fsc: Iterable[str] = (),
-              runs_folder: Path | None = None) -> tuple[str, str]:
+              runs_folder: Path | None = None, steps: Iterable[str] = (),
+              branch: str | None = None, section: str | None = None) -> tuple[str, str]:
     """What the page shows, as (a label for the page, a note for the assistant).
 
     Only names and paths the server knows: the assistant reads the numbers itself,
@@ -1078,6 +1079,7 @@ def view_note(view: str, *, root: Path, lane: Path | None, project: Path,
     where = (f"the results page of lane {_shown(lane, root)} (project folder "
              f"{_shown(project, root)})" if lane is not None
              else f"the results page of project folder {_shown(project, root)}")
+    where += f", branch {branch}" if branch else ""
     on_screen = None
     label = "the project"
     if NAME.match(name or ""):
@@ -1088,6 +1090,14 @@ def view_note(view: str, *, root: Path, lane: Path | None, project: Path,
                          "picks' scores with a threshold ('Scores'), and the chosen pick's "
                          f"tile ('Pick'), all drawn from the tomogram and picks registered "
                          f"for {name} in the project's artifacts.json")
+            if section and NAME.match(section):
+                on_screen += f"; the page also holds its other steps, and is at '{section}'"
+        elif kind == "step" and name in steps:
+            label = f"{name}, every series"
+            on_screen = (f"the page of the step {name} over every tilt-series: its state and "
+                         "QC messages for each, its settings from the lane config, and for "
+                         "picking the figure 'Scores by tomogram, on one axis' and a "
+                         "threshold the person can move, which changes nothing by itself")
         elif kind == "ctf" and name in series:
             label = f"CTF of {name}"
             on_screen = (f"the CTF tab of series {name}: the figures 'Defocus per tilt' and "

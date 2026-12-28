@@ -13,7 +13,7 @@ stdout, `TOMOBEAR-DASHBOARD` and JSON, after whatever a login prints.
 
 ensure, for a lane (its [run] project and [lane] variant, as serve_results.py reads
 them; the config must read and hold no unknown keys, but the project need not have
-a registry yet):
+a registry yet), or without --lane for the clone's list of projects:
 
 1. a server whose record (outputs/.dashboard/, written by serve_results.py) says
    it listens, in a Slurm job that squeue still shows running, is answered as it is;
@@ -82,10 +82,17 @@ def say(text: str) -> None:
     print(f"{PROGRESS}{text}", file=sys.stderr, flush=True)
 
 
-def lane_target(lane: Path, variant: str | None, mra: Path | None) -> dict[str, Any]:
+def lane_target(lane: Path | None, variant: str | None, mra: Path | None) -> dict[str, Any]:
     """The lane's project, label and folder of runs, refused as run_series refuses a
-    config that does not read or holds keys nothing reads."""
+    config that does not read or holds keys nothing reads. Without a lane, the clone's
+    outputs/: the server that starts at the list of projects."""
 
+    if lane is None:
+        if variant or mra:
+            raise SystemExit("--variant and --mra go with --lane")
+        outputs = ROOT / "outputs"
+        return {"project": outputs, "variant": None, "mra": outputs / "mra",
+                "record": record_path(ROOT, outputs, None, outputs / "mra")}
     import run_series
 
     _, config = run_series.read_config(lane)
@@ -158,10 +165,12 @@ def job_file(target: dict[str, Any]) -> Path:
     return target["record"].with_suffix(".job")
 
 
-def submit(target: dict[str, Any], lane: Path, sbatch_args: list[str],
+def submit(target: dict[str, Any], lane: Path | None, sbatch_args: list[str],
            variant: str | None, mra: Path | None) -> str:
     command = ["sbatch", "--parsable", *sbatch_args, str(JOB_SCRIPT),
-               "--lane", str(lane), "--handshake", str(target["record"]), "--host", "127.0.0.1"]
+               "--handshake", str(target["record"]), "--host", "127.0.0.1"]
+    if lane is not None:
+        command += ["--lane", str(lane)]
     if variant:
         command += ["--variant", variant]
     if mra:
@@ -286,8 +295,9 @@ def arguments() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("ensure", "stop"):
         one = commands.add_parser(name)
-        one.add_argument("--lane", type=Path, required=True,
-                         help="the lane config, relative to the clone's root")
+        one.add_argument("--lane", type=Path, default=None,
+                         help="the lane config, relative to the clone's root; left out, the "
+                         "server starts at the list of the clone's projects")
         one.add_argument("--variant", default=None,
                          help="label of the picks, instead of the lane's")
         one.add_argument("--mra", type=Path, default=None,

@@ -1,5 +1,8 @@
 "use strict";
 
+// What every page shares, and the viewer of one tomogram and its picks (the series page,
+// steps.js, holds it). The addresses, menus and polling are shell.js's.
+//
 // The page draws itself from the server's documents. Every position it draws
 // (circles, slab bands) comes from the document in the picture's own pixels;
 // the page only scales them to the screen.
@@ -8,6 +11,7 @@ const state = {
   overview: null,
   doc: null,
   base: "",
+  ticket: 0,
   images: { xy: [], xz: [] },
   index: { xy: 0, xz: 0 },
   threshold: -Infinity,
@@ -19,23 +23,47 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-// What the page follows (step 2): the registry's and the runs' revisions, polled.
-const live = { revision: undefined, mraRevision: undefined, lastOk: null, failing: false,
-  view: null, loads: 0, lane: null, noteTimer: null };
+// What is on view (shell.js): `base` goes before the address of anything of one branch.
+const live = { base: "", place: null, revision: undefined, mraRevision: undefined, lastOk: null,
+  failing: false, lane: null, noteTimer: null };
 const POLL_MS = 5000;
 const POLL_HIDDEN_MS = 30000;
 
-async function api(path) {
-  const response = await fetch(path, { credentials: "same-origin" });
+// An element with its properties and children; a string is text, never markup.
+function el(tag, properties = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(properties)) {
+    if (value == null || value === false) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else if (name === "class") element.className = value;
+    else if (name === "style") element.style.cssText = value;
+    else if (name in element && typeof value !== "string") element[name] = value;
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat(Infinity).filter((one) => one != null && one !== false));
+  return element;
+}
+
+// The same for what an element holds, whatever it held.
+function fill(element, ...children) {
+  element.replaceChildren(...children.flat(Infinity).filter((one) => one != null && one !== false));
+}
+
+const at = (path) => live.base + path;
+
+async function api(path, body = null) {
+  const response = await fetch(path, body === null ? { credentials: "same-origin" }
+    : { method: "POST", credentials: "same-origin", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json" } });
   const text = await response.text();
-  let body;
-  try { body = JSON.parse(text); } catch { body = { error: text.trim() || response.statusText }; }
+  let answer;
+  try { answer = JSON.parse(text); } catch { answer = { error: text.trim() || response.statusText }; }
   if (!response.ok) {
-    const error = new Error(body.error || response.statusText);
+    const error = new Error(answer.error || response.statusText);
     error.status = response.status;
     throw error;
   }
-  return body;
+  return answer;
 }
 
 function setStatus(text, isError = false) {
@@ -74,166 +102,35 @@ function scoreText(i) {
 
 // ---- loading -----------------------------------------------------------------
 
-async function start() {
-  setStatus("Reading the project.");
-  if (!live.laneWhileReading) {
-    live.laneWhileReading = true;
-    laneWhileReading();
-  }
-  try {
-    state.overview = await api("/api/project");
-  } catch (error) {
-    setStatus(`${error.message} Trying again in a few seconds.`, true);
-    setTimeout(start, 5000);
-    return;
-  }
-  setStatus("");
-  const overview = state.overview;
-  live.revision = overview.revision;
-  live.mraRevision = overview.classification_revision;
-  const values = fillChoices(overview);
-  $("series").addEventListener("change", () => {
-    // Another series keeps the tab on view, where that series has it.
-    const value = $("series").value;
-    const series = state.overview.series.find((one) => `series/${one.id}` === value);
-    route(live.view && live.view.startsWith("ctf/") && series && series.ctf
-      ? `ctf/${series.id}` : value);
-  });
-  const seriesName = () => live.view.slice(live.view.indexOf("/") + 1);
-  $("tab-series").addEventListener("click", () => route(`series/${seriesName()}`));
-  $("tab-ctf").addEventListener("click", () => route(`ctf/${seriesName()}`));
-  const wanted = decodeURIComponent(location.hash.slice(1));
-  const first = values.includes(choiceOf(wanted)) && wanted.startsWith("ctf/") ? wanted
-    : firstChoice(overview, values, wanted);
-  if (first) {
-    $("series").value = choiceOf(first);
-    route(first);
-  } else {
-    setStatus(overview.waiting || "This project has no series and no classification yet.");
-  }
-  setTimeout(poll, POLL_MS);
-}
-
-// While the server reads the project (minutes on a cold node in Munich), the lane
-// panel already says where the lane stands: /api/status answers at once. poll()
-// takes over once the project is read.
-async function laneWhileReading() {
-  while (!state.overview) {
-    try {
-      const status = await api("/api/status");
-      if (!state.overview) renderLane(status.lane);
-    } catch {
-      // start() says what is wrong with the server.
-    }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  }
-}
-
-// The list of what can be shown; the current choice stays chosen while it exists.
-function fillChoices(overview) {
-  const select = $("series");
-  const chosen = select.value;
-  select.replaceChildren();
-  $("project").textContent = overview.project + (overview.variant ? ` · ${overview.variant}` : "");
-  document.title = `${overview.project} · results`;
-  const group = (label, entries) => {
-    if (!entries.length) return;
-    const element = document.createElement("optgroup");
-    element.label = label;
-    for (const [value, text] of entries) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = text;
-      element.append(option);
-    }
-    select.append(element);
-  };
-  group("Tilt-series", overview.series.map((series) => [`series/${series.id}`, series.id + (
-    series.picks ? ""
-      : series.tomogram ? " · tomogram only"
-        : series.problems.length ? " · could not be read" : " · no tomogram")]));
-  const classification = overview.classification;
-  if (classification) {
-    // A run marked reading is named before the server has read it (its first reading
-    // reads the runs after the series): the page asks again when they are read.
-    group("Classification", classification.runs.map((run) => [`mra/${run.name}`, run.name + (
-      run.reading ? " · being read"
-        : run.problem ? " · could not be read"
-          : ` · ${run.finished} of ${run.planned ?? "?"} iterations`)]));
-    group("Resolution", classification.fsc.map((one) => [`fsc/${one.name}`, `${one.name} · FSC`]));
-  }
-  const values = [...select.options].map((option) => option.value);
-  if (values.includes(chosen)) select.value = chosen;
-  return values;
-}
-
-function firstChoice(overview, values, wanted) {
-  const preferred = overview.series.find((s) => s.picks) || overview.series.find((s) => s.tomogram);
-  return values.includes(wanted) ? wanted
-    : values.includes(`series/${wanted}`) ? `series/${wanted}`
-      : preferred ? `series/${preferred.id}` : values[0];
-}
-
-// The views: a tilt-series, a classification run (mra.js), an FSC (mra.js).
-function route(value) {
-  live.view = value;
-  history.replaceState(null, "", `#${encodeURI(value)}`);
-  const cut = value.indexOf("/");
-  const kind = value.slice(0, cut);
-  const name = value.slice(cut + 1);
-  showView(kind);
-  showTabs(kind, name);
-  if (typeof showAbout === "function") showAbout(); // chat.js: what a question goes with
-  if (kind === "series") loadSeries(name);
-  else if (kind === "ctf") loadCtf(name);
-  else if (kind === "mra") loadRun(name);
-  else if (kind === "fsc") loadFsc(name);
-}
-
-function showView(kind) {
-  for (const one of ["series", "ctf", "mra", "fsc"]) $(`${one}-view`).hidden = one !== kind;
-  parkViewer3d();
-}
-
-// A view of a series other than its tomogram is chosen by its tab; the list above
-// names the series alone.
-function choiceOf(view) {
-  return view && view.startsWith("ctf/") ? `series/${view.slice(4)}` : view;
-}
-
-function showTabs(kind, name) {
-  const tabs = $("series-tabs");
-  tabs.hidden = kind !== "series" && kind !== "ctf";
-  if (tabs.hidden) return;
-  const series = (state.overview.series || []).find((one) => one.id === name);
-  $("tab-series").classList.toggle("active", kind === "series");
-  $("tab-ctf").classList.toggle("active", kind === "ctf");
-  $("tab-ctf").disabled = !(series && series.ctf);
-  $("tab-ctf").title = series && series.ctf ? "" : "no CTF fit for this series yet";
+function seriesSay(text, isError = false) {
+  $("series-status").textContent = text;
+  $("series-status").classList.toggle("error", isError);
+  $("series-status").hidden = !text;
 }
 
 // keep: a refresh of the series shown, after its results changed. The last view stays
 // on screen until the new pictures at the same place have arrived, and the slabs, the
 // threshold and the chosen pick are carried over while they still exist.
 async function loadSeries(id, keep = false) {
-  const ticket = ++live.loads;
-  const before = keep && state.doc && state.doc.series === id ? remembered() : null;
+  const ticket = ++state.ticket;
+  const from = live.base;
+  const before = keep && state.doc && state.doc.series === id && state.from === from ? remembered() : null;
   if (!before) {
-    setStatus(`Reading ${id}. The first look at a series cuts its slabs, which takes a few seconds.`);
+    seriesSay(`Reading ${id}. The first look at a series cuts its slabs, which takes a few seconds.`);
     $("viewers").hidden = true;
     $("side").hidden = true;
   }
   let doc;
   try {
-    doc = await api(`/api/series/${encodeURIComponent(id)}`);
+    doc = await api(`${from}/api/series/${encodeURIComponent(id)}`);
   } catch (error) {
-    if (ticket !== live.loads) return;
-    setStatus(`${id}: ${error.message}` + (before ? " The page shows what it last read." : ""), true);
+    if (ticket !== state.ticket) return;
+    seriesSay(`${id}: ${error.message}` + (before ? " The page shows what it last read." : ""), true);
     return;
   }
-  if (ticket !== live.loads || $("series").value !== `series/${id}`) return; // overtaken
+  if (ticket !== state.ticket) return; // overtaken
   if (before && before.key === doc.key) return; // the same results: nothing to redraw
-  const base = `/img/${encodeURIComponent(id)}/${doc.key}/`;
+  const base = `${from}/img/${encodeURIComponent(id)}/${doc.key}/`;
   const images = {};
   if (doc.tomogram) {
     for (const name of ["xy", "xz"]) {
@@ -249,16 +146,18 @@ async function loadSeries(id, keep = false) {
     if (before) { // wait for the pictures at the place shown, so the view never goes blank
       await Promise.all(["xy", "xz"].map((name) => arrived(
         images[name][Math.min(before.index[name], images[name].length - 1)])));
-      if (ticket !== live.loads || $("series").value !== `series/${id}`) return;
+      if (ticket !== state.ticket) return;
     }
   }
   state.doc = doc;
+  state.from = from;
   state.selected = null;
   state.base = base;
   showProblems(doc.problems);
   $("side").hidden = false;
   if (!doc.tomogram) {
-    setStatus(doc.problems.length
+    $("side").hidden = !doc.problems.length;
+    seriesSay(doc.problems.length
       ? `${id}: no tomogram shown; what could not be read is listed below.`
       : `${id} has no tomogram yet.`);
     $("viewers").hidden = true;
@@ -283,7 +182,8 @@ async function loadSeries(id, keep = false) {
   }
   $("caption").textContent = caption;
   $("viewers").hidden = false;
-  setStatus("");
+  if (doc.picks) drawHistogram(); // at the width it has beside the viewers
+  seriesSay("");
   if (before) carryOver(before);
   drawAll();
   if (!before) resetViewer3d();
@@ -430,7 +330,7 @@ async function show3d() {
   $("show-3d").disabled = true;
   note.textContent = "Loading Mol*…";
   try {
-    const base = `/map/${encodeURIComponent(doc.series)}/${doc.key}/`;
+    const base = `${state.from}/map/${encodeURIComponent(doc.series)}/${doc.key}/`;
     const level = 1.0 * template.protein_sign;
     const volumes = [{ url: `${base}template.mrc`, type: "relative", value: level, color: 0xfacc15 }];
     if (template.maps.includes("mask.mrc")) {
@@ -650,8 +550,6 @@ function updateThreshold(exact = null) {
   const sigmaText = p.search_sigma ? ` (${(cut / p.search_sigma).toFixed(1)}σ)` : "";
   $("threshold-label").textContent =
     `At or above ${cut.toFixed(4)}${sigmaText}: ${kept.length} of ${p.count} picks`;
-  $("toml-line").textContent =
-    `[pick]\ncut_off = ${cut.toFixed(4)}  # ${kept.length} of the ${p.count} picks on this page`;
   if (state.selected != null && !visible(state.selected) && !state.showBelow) {
     state.selected = null;
     $("pick-figure").hidden = true;
@@ -752,15 +650,6 @@ $("show-below").addEventListener("change", (event) => {
 });
 $("previous").addEventListener("click", () => step(-1));
 $("next").addEventListener("click", () => step(1));
-$("copy-toml").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("toml-line").textContent);
-    $("copy-toml").textContent = "Copied";
-    setTimeout(() => { $("copy-toml").textContent = "Copy"; }, 1500);
-  } catch {
-    $("copy-toml").textContent = "Select and copy";
-  }
-});
 $("brightness").addEventListener("input", (event) => {
   state.brightness = Number(event.target.value);
   drawAll();
@@ -804,9 +693,7 @@ window.addEventListener("resize", () => {
   }, 100);
 });
 
-start();
-
-// ---- following the lane (step 2) -----------------------------------------------------
+// ---- times and notes ------------------------------------------------------------------
 
 function clock(date) {
   return date ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
@@ -822,218 +709,21 @@ function showConnection(text, hideAfterMs = 0, ok = false) {
   if (hideAfterMs) live.noteTimer = setTimeout(() => { note.hidden = true; }, hideAfterMs);
 }
 
-async function poll() {
-  let status = null;
-  try {
-    status = await api("/api/status");
-  } catch (error) {
-    live.failing = true;
-    // 403: a server answers, but not to this page's sign-in: it is a new server (the
-    // job was restarted), which open_dashboard gives a new link to.
-    showConnection(error.status === 403
-      ? "The server here was replaced by a new one, which does not accept this page's " +
-        "sign-in" + (live.lastOk ? ` (the old one answered last at ${clock(live.lastOk)})` : "") +
-        ": run open_dashboard again and use the link it prints. This page keeps what it showed."
-      : `No answer from the server since ${clock(live.lastOk)} ` +
-        (error.status ? `(${error.message}). ` : "(the tunnel or the network is down: " +
-          "open_dashboard reopens its tunnel by itself while it runs; if it stopped, run " +
-          "it again). ") +
-        "The page keeps what it shows and asks again every few seconds.");
-  }
-  if (status) {
-    if (live.failing) {
-      live.failing = false;
-      showConnection(`Connected again at ${clock(new Date())}.`, 8000, true);
-    }
-    live.lastOk = new Date();
-    const changed = status.revision !== live.revision
-      || status.classification_revision !== live.mraRevision;
-    if (changed && status.read) {
-      try {
-        await refresh();
-        live.revision = status.revision;
-        live.mraRevision = status.classification_revision;
-      } catch (error) {
-        showConnection(`New results could not be read yet: ${error.message}`, 8000);
-      }
-    }
-    renderLane(status.lane);
-    // A run on view: where it stands, from the server's copy, asked again once a minute.
-    if (live.view && live.view.startsWith("mra/") && typeof loadRunStatus === "function") {
-      loadRunStatus(live.view.slice(4));
-    }
-  }
-  setTimeout(poll, document.hidden ? POLL_HIDDEN_MS : POLL_MS);
-}
-
-// The registry or a run changed: the list again, then the view shown, kept in place.
-async function refresh() {
-  const overview = await api("/api/project");
-  state.overview = overview;
-  const shown = live.view;
-  const values = fillChoices(overview);
-  if (!shown) {
-    const first = firstChoice(overview, values, "");
-    if (first) {
-      showConnection(`The first results arrived at ${clock(new Date())}.`, 12000, true);
-      $("series").value = first;
-      route(first);
-    } else {
-      setStatus(overview.waiting || "This project has no series and no classification yet.");
-    }
-    return;
-  }
-  if (!values.includes(choiceOf(shown))) {
-    showConnection(`${shown.replace("/", " ")} is no longer in the project; the page still ` +
-      "shows what it last read of it. Choose another above.");
-    return;
-  }
-  const cut = shown.indexOf("/");
-  const kind = shown.slice(0, cut);
-  const name = shown.slice(cut + 1);
-  showTabs(kind, name);
-  if (kind === "series") await loadSeries(name, true);
-  else if (kind === "ctf") await loadCtf(name, true);
-  else if (kind === "mra" && typeof refreshRun === "function") await refreshRun(name);
-  else if (kind === "fsc" && typeof loadFsc === "function") await loadFsc(name);
-}
-
 function ago(iso) {
   if (!iso) return "";
   const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
-  return seconds < 90 ? `${seconds} s ago` : `${Math.round(seconds / 60)} min ago`;
-}
-
-function renderLane(lane) {
-  live.lane = lane;
-  const panel = $("lane");
-  if (!lane || (!lane.data && !lane.error)) {
-    panel.hidden = !lane || !lane.running;
-    if (lane && lane.running) $("lane-summary").textContent = "asking Slurm for the first time…";
-    return;
-  }
-  panel.hidden = false;
-  const data = lane.data;
-  const parts = [];
-  if (data) parts.push(`${data.lane} · ${data.variant}`);
-  if (lane.checked) {
-    parts.push(`checked at ${clock(new Date(lane.checked))} (${ago(lane.checked)}` +
-      (lane.took != null ? `, took ${lane.took} s` : "") + ")");
-  }
-  if (lane.running) parts.push("asking Slurm again…");
-  if (lane.error) {
-    parts.push((lane.failed_at ? `the check at ${clock(new Date(lane.failed_at))} failed` :
-      "the last check failed") + `: ${lane.error}`);
-  }
-  $("lane-summary").textContent = parts.join(" · ");
-  if (!data) return;
-  const shown = live.view && live.view.startsWith("series/") ? live.view.slice(7) : null;
-  const row = shown && data.series.find((one) => one.id === shown);
-  const steps = $("lane-steps");
-  steps.replaceChildren(...(row ? data.steps.map((step) => stepChip(shown, step, row.steps[step]))
-    : []));
-  steps.hidden = !row;
-  if (!row) {
-    const ran = data.series.filter((one) =>
-      Object.values(one.steps).some((entry) => entry.state !== "none"));
-    const crashed = data.series.filter((one) =>
-      Object.values(one.steps).some((entry) => entry.state === "crashed"));
-    $("lane-summary").textContent += ` · ${ran.length} of ${data.series.length} series ` +
-      `have run a step` + (crashed.length ? `; a step crashed in ${crashed.map((one) =>
-        one.id).join(", ")}` : "");
-  }
-  if (row) {
-    const order = data.steps;
-    const entry = (step) => row.steps[step];
-    // The step run last, by when it ended (step_timings.jsonl), and the furthest one in
-    // the lane's order: after a rerun or a crash these differ.
-    const latest = order.filter((step) => entry(step) && entry(step).finished_at)
-      .reduce((best, step) => !best || Date.parse(entry(step).finished_at) >
-        Date.parse(entry(best).finished_at) ? step : best, null);
-    const done = order.filter((step) => entry(step) && entry(step).state !== "none");
-    const furthest = done[done.length - 1];
-    const next = furthest ? order.slice(order.indexOf(furthest) + 1)
-      .find((step) => !entry(step) || entry(step).state === "none") : order[0];
-    const crashed = order.filter((step) => entry(step) && entry(step).state === "crashed");
-    const said = [];
-    if (latest) {
-      said.push(`last run ${latest} (${STATE_WORDS[entry(latest).state]}) at ` +
-        new Date(entry(latest).finished_at).toLocaleString());
-    } else if (!furthest) {
-      said.push("no step has run");
-    }
-    if (furthest && furthest !== latest) {
-      said.push(`furthest step ${furthest} (${STATE_WORDS[entry(furthest).state]})`);
-    }
-    if (crashed.length) said.push(`crashed: ${crashed.join(", ")}, click it for its logs`);
-    said.push(next ? `next in the lane's order: ${next}` : "every step has run");
-    $("lane-summary").textContent += ` · ${shown}: ${said.join("; ")}`;
-  }
-  const queued = (data.waiting || []).map((job) => {
-    const item = document.createElement("li");
-    item.textContent = `${job.id} ${job.name} · queued${job.reason ? ` (${job.reason})` : ""}`;
-    return item;
-  });
-  const logged = [...(data.jobs || [])].reverse().slice(0, 8).map((job) => {
-    const item = document.createElement("li");
-    item.textContent = `${job.id} ${job.name} · ${job.outcome}` +
-      (job.slurm ? ` · Slurm ${job.slurm.state}` +
-        (job.slurm.elapsed ? `, ${job.slurm.elapsed}` : "") : "");
-    for (const failed of job.failed || []) {
-      // show_project.py: {series, step, exit_code} for each step that exited non-zero.
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = `${failed.series} ${failed.step}` +
-        (failed.exit_code != null ? ` (exit ${failed.exit_code})` : "");
-      button.title = "the lines that matter from this step's logs";
-      button.addEventListener("click", () => showFailure(failed.series, failed.step));
-      item.append(" · failed: ", button);
-    }
-    return item;
-  });
-  $("lane-jobs").replaceChildren(...queued, ...logged);
-  $("lane-jobs-details").querySelector("summary").textContent =
-    `Slurm jobs (${(data.waiting || []).length} queued, ${(data.jobs || []).length} logged)`;
+  return seconds < 90 ? `${seconds} s ago` : seconds < 5400 ? `${Math.round(seconds / 60)} min ago`
+    : `${Math.round(seconds / 3600)} h ago`;
 }
 
 const STATE_WORDS = { none: "not run", ok: "ok", unknown: "QC unknown", warning: "warning",
   fail: "QC failed", crashed: "crashed" };
 
-function stepChip(series, step, entry) {
-  const item = document.createElement("li");
-  const stateName = entry ? entry.state : "none";
-  item.className = stateName;
-  const lines = [`${step}: ${STATE_WORDS[stateName] || stateName}`];
-  if (entry && entry.finished_at) {
-    lines.push(`finished ${entry.finished_at}` +
-      (entry.seconds != null ? `, ${Math.round(entry.seconds)} s` : ""));
-  }
-  if (entry && entry.exit_code) lines.push(`exit code ${entry.exit_code}`);
-  for (const record of (entry && entry.qc) || []) {
-    // show_project.py: a crash in the last run wins; the QC on file is an earlier run's.
-    lines.push(`QC ${record.qc_type}: ${record.status}` +
-      (stateName === "crashed" ? " (an earlier run's)" : ""));
-    for (const warning of record.warnings || []) lines.push(`  ${warning}`);
-  }
-  item.title = lines.join("\n");
-  if (stateName === "crashed") {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = step;
-    button.addEventListener("click", () => showFailure(series, step));
-    item.append(button);
-  } else {
-    item.textContent = step;
-  }
-  return item;
-}
-
-async function showFailure(series, step) {
-  const holder = $("lane-failure");
+async function showFailure(series, step, holder) {
   holder.textContent = `Reading the logs of ${step} for ${series}…`;
   let answer;
   try {
-    answer = await api(`/api/failure/${encodeURIComponent(series)}/${encodeURIComponent(step)}`);
+    answer = await api(at(`/api/failure/${encodeURIComponent(series)}/${encodeURIComponent(step)}`));
   } catch (error) {
     holder.textContent = `${step}: ${error.message}`;
     return;

@@ -19,19 +19,21 @@ const LABEL = { claude: "Claude Code", codex: "Codex" };
 
 function chatEl(id) { return document.getElementById(id); }
 
-function aboutView(view) {
-  if (!view) return "the project";
-  const cut = view.indexOf("/");
-  const kind = view.slice(0, cut);
-  const name = view.slice(cut + 1);
-  return kind === "series" ? `tomogram and picks of ${name}`
-    : kind === "ctf" ? `CTF of ${name}`
-      : kind === "mra" ? `classification run ${name}`
-        : kind === "fsc" ? `FSC ${name}` : "the project";
+// What the question goes with, in the words of the address (shell.js's place).
+function aboutView(place) {
+  if (!place || !place.project) return "the start page";
+  const where = `${place.project}` + (place.branch && place.branch !== "-" ? `, branch ${place.branch}` : "");
+  const what = place.kind === "series" ? `tilt-series ${place.target}` +
+      (place.section ? `, its ${place.section}` : "")
+    : place.kind === "step" ? `the step ${place.target}, every tilt-series`
+      : place.kind === "mra" ? `MRA run ${place.target}`
+        : place.kind === "fsc" ? `FSC ${place.target}`
+          : place.kind === "journal" ? "the journal" : "the project page";
+  return `${what} of ${where}`;
 }
 
 function showAbout() {
-  chatEl("chat-about").textContent = `Sent with your question: you are looking at ${aboutView(live.view)}.`;
+  chatEl("chat-about").textContent = `Sent with your question: you are looking at ${aboutView(live.place)}.`;
 }
 
 // ---- providers and their sign-in ----------------------------------------------------------
@@ -156,7 +158,7 @@ async function send() {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat: chat.id, provider: chat.provider, text, view: live.view || "" }),
+      body: JSON.stringify({ chat: chat.id, provider: chat.provider, text, view: live.address || "" }),
     });
   } catch (error) {
     failed(`The server did not answer: ${error.message}`);
@@ -549,17 +551,39 @@ function inline(target, text) {
 function toggleChat(open = !chat.open) {
   chat.open = open;
   chatEl("chat").hidden = !open;
-  document.body.classList.toggle("chat-open", open);
+  chatEl("chat-toggle").hidden = open;
+  localStorage.setItem("tomobear-chat-open", open ? "yes" : "no");
+  window.dispatchEvent(new Event("resize")); // the charts take the width there is now
   if (!open) return;
   showAbout();
   if (!chat.providers.length) loadProviders();
   loadChats();
-  chatEl("chat-input").focus();
+}
+
+// A page's button writes the question; the person reads it, changes it and sends it.
+function handToAssistant(text) {
+  if (!live.chat) {
+    showConnection("This server was started without the assistant (--no-chat).", 8000);
+    return;
+  }
+  toggleChat(true);
+  const box = chatEl("chat-input");
+  // What the person has typed and not sent stays; an earlier button's text does not.
+  const typed = box.value.trim() && box.value !== chat.handed ? `${box.value.trimEnd()}\n\n` : "";
+  box.value = typed + text;
+  chat.handed = box.value;
+  box.style.height = "auto";
+  box.style.height = `${Math.min(box.scrollHeight + 4, 320)}px`;
+  box.scrollIntoView({ block: "nearest" });
+  box.focus();
 }
 
 function setUpChat() {
   if (!chatEl("chat")) return;
-  chatEl("chat-toggle").addEventListener("click", () => toggleChat());
+  chatEl("chat-toggle").addEventListener("click", () => {
+    toggleChat(true);
+    chatEl("chat-input").focus();
+  });
   chatEl("chat-close").addEventListener("click", () => toggleChat(false));
   chatEl("chat-claude").addEventListener("click", () => chooseProvider("claude"));
   chatEl("chat-codex").addEventListener("click", () => chooseProvider("codex"));
@@ -571,10 +595,19 @@ function setUpChat() {
   chatEl("chat-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(); }
   });
-  window.addEventListener("hashchange", showAbout);
   drawProviders();
   const kept = localStorage.getItem("tomobear-chat-id");
   if (kept) openChat(kept);
 }
 
-setUpChat();
+// shell.js calls it once it knows whether this server has a chat.
+function startChat(available) {
+  live.chat = available;
+  if (!available) {
+    chatEl("chat").hidden = true;
+    return;
+  }
+  setUpChat();
+  const kept = localStorage.getItem("tomobear-chat-open");
+  toggleChat(kept ? kept === "yes" && window.innerWidth > 1000 : window.innerWidth >= 1300);
+}

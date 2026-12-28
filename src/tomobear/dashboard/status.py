@@ -46,7 +46,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def script_runner(root: Path) -> Runner:
+def script_runner(root: Path, timeout: float = TIMEOUT_SECONDS) -> Runner:
     """The scripts of this clone, with this clone's code, in this Python."""
 
     def run(arguments: Sequence[str]) -> str:
@@ -54,7 +54,7 @@ def script_runner(root: Path) -> Runner:
         environment["PYTHONPATH"] = os.pathsep.join(
             [str(root / "src"), *filter(None, environment.get("PYTHONPATH", "").split(os.pathsep))])
         done = subprocess.run([sys.executable, *arguments], cwd=root, env=environment,
-                              capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+                              capture_output=True, text=True, timeout=timeout)
         if done.returncode != 0 and not done.stdout.strip():
             raise RuntimeError(done.stderr.strip().splitlines()[-1] if done.stderr.strip()
                                else f"exit {done.returncode}")

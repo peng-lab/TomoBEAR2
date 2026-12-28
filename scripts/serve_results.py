@@ -4,6 +4,12 @@
     python3 scripts/serve_results.py --lane configs/lanes/ryr1-bin8.toml
     python3 scripts/serve_results.py --project outputs/ryr1 --variant bin8 --port 8765
 
+    python3 scripts/serve_results.py
+
+Without either, the page starts at the list of the clone's projects. With a lane or a
+project it opens there; every other project of this clone's outputs/ is in its menu
+all the same (tomobear.dashboard.workspace).
+
 A lane config names its project ([run] project) and the label of its picks ([lane]
 variant), as scripts/show_project.py reads them; --project and --variant say the
 same by hand, and --variant overrides the lane's label. A project holding several
@@ -68,9 +74,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tomobear.dashboard.chat import ChatService, ChatStore, ClaudeCode, Codex, view_note
+from tomobear.dashboard.chat import ChatService, ChatStore, ClaudeCode, Codex
 from tomobear.dashboard.data import ResultsProject
 from tomobear.dashboard.mra import ClassificationRuns
+from tomobear.dashboard.programs import Programs
 from tomobear.dashboard.records import (
     SERVICE,
     host_keys,
@@ -82,6 +89,7 @@ from tomobear.dashboard.records import (
 )
 from tomobear.dashboard.server import LOCAL_ONLY, ResultsServer, tunnel_lines
 from tomobear.dashboard.status import LaneStatus
+from tomobear.dashboard.workspace import Workspace, page_note
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "vendor"
@@ -256,7 +264,7 @@ def read_later(classification: ClassificationRuns) -> str:
 
 def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    where = parser.add_mutually_exclusive_group(required=True)
+    where = parser.add_mutually_exclusive_group()
     where.add_argument("--lane", type=Path, default=None,
                        help="a lane config: its [run] project, and its [lane] variant as the "
                        "label of the picks")
@@ -292,17 +300,13 @@ def arguments() -> argparse.ArgumentParser:
     return parser
 
 
-def chat_service(folder: Path, variant: str | None, mra: Path, lane: Path | None,
-                 project: ResultsProject, classification: ClassificationRuns) -> ChatService:
+def chat_service(folder: Path, variant: str | None, mra: Path, workspace: Workspace
+                 ) -> ChatService:
     """The page's chat: scripts/assistant's Claude Code and Codex, the chats kept in
     outputs/.dashboard/chats/<record key>/, readable by the owner only."""
 
-    lane_file = lane.absolute() if lane is not None else None
-
     def describe(view: str) -> tuple[str, str]:
-        return view_note(view, root=ROOT, lane=lane_file, project=folder.absolute(),
-                         series=project.series_names(), runs=classification.run_names(),
-                         fsc=classification.fsc_names(), runs_folder=mra.absolute())
+        return page_note(workspace, view)
 
     store = ChatStore(records_dir(ROOT) / "chats" / record_key(folder, variant, mra))
     return ChatService(store, {"claude": ClaudeCode(ROOT), "codex": Codex(ROOT)}, describe)
@@ -319,6 +323,8 @@ def warm_up(server: ResultsServer, project: ResultsProject,
     runs need (read_later). In a thread: the server answers meanwhile."""
 
     try:
+        if server.programs is not None:
+            server.programs.wait()
         note = read_once(project)
         server.read_note = note
         print(f"  {note}", flush=True)
@@ -343,29 +349,39 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     began = time.monotonic()
 
+    everything = args.lane is None and args.project is None
     if args.lane is not None:
         folder, label = lane_project(args.lane)
         variant = args.variant or label
+    elif everything:
+        if args.variant or args.mra or args.cache_dir:
+            parser.error("--variant, --mra and --cache-dir go with --lane or --project")
+        folder, variant = ROOT / "outputs", None  # the record's key: the whole clone
     else:
         folder, variant = args.project, args.variant
-    if not (folder / "artifacts.json").is_file():
+    if not everything and not (folder / "artifacts.json").is_file():
         if args.lane is None:
             parser.error(f"no registry at {folder / 'artifacts.json'}{registry_hint(folder)}")
         print(f"no registry yet at {folder / 'artifacts.json'}: the page waits for the "
               "lane's first result", flush=True)
-    cache = args.cache_dir or folder / "results_cache"
+    programs = Programs()
+    workspace = Workspace(ROOT, programs=programs)
+    cache = args.cache_dir or workspace.cache_for(folder)
     mra = args.mra or folder / "mra"
-    project = ResultsProject(folder, cache_dir=cache, variant=variant)
     token = secrets.token_urlsafe(24)
-    classification = ClassificationRuns(mra, cache_dir=cache)
-    chat = None if args.no_chat else chat_service(folder, variant, mra, args.lane, project,
-                                                  classification)
+    project = classification = status = None
+    if not everything:
+        project = ResultsProject(folder, cache_dir=cache, variant=variant)
+        classification = ClassificationRuns(mra, cache_dir=cache)
+        status = LaneStatus(ROOT, args.lane if args.lane else None)
+        workspace.adopt(folder, variant, project, classification, status)
+    chat = None if args.no_chat else chat_service(folder, variant, mra, workspace)
     server = ResultsServer((args.host, args.port), project, token, assets=args.assets,
-                           classification=classification,
-                           status=LaneStatus(ROOT, args.lane if args.lane else None),
-                           chat=chat)
-    server.read.clear()
-    classification.read.clear()  # until read_later has read the runs
+                           classification=classification, status=status, chat=chat,
+                           workspace=workspace, programs=programs)
+    if project is not None and classification is not None:
+        server.read.clear()
+        classification.read.clear()  # until read_later has read the runs
     node = socket.gethostname()
     user = getpass.getuser()
     record = None
@@ -380,10 +396,12 @@ def main(argv: list[str] | None = None) -> int:
             "cache": str(cache.absolute()), "started": now(),
         }
         write_record(handshake, record)
-    print(f"serving {folder.absolute()}" + (f", picks labelled {variant}" if variant else "")
+    print(f"serving {folder.absolute()}" + (" and the projects in it" if everything else "")
+          + (f", picks labelled {variant}" if variant else "")
           + f", on {node}, port {server.port}, listening after "
           f"{time.monotonic() - began:.1f} s")
-    print(f"pictures are kept in {cache.absolute()}")
+    if not everything:
+        print(f"pictures are kept in {cache.absolute()}")
     if handshake is not None:
         print(f"where it is, for scripts/open_dashboard: {handshake}")
     if not server.viewer_available:
@@ -393,10 +411,11 @@ def main(argv: list[str] | None = None) -> int:
                              login=args.login, environ=os.environ, kept=args.handshake):
         print(line)
     print("Ctrl-C stops it.", flush=True)
-    print(f"reading {folder.absolute()} once; the page fills in when this is done...",
-          flush=True)
-    threading.Thread(target=warm_up, args=(server, project, classification),
-                     name="warm-up", daemon=True).start()
+    if project is not None and classification is not None:
+        print(f"reading {folder.absolute()} once; the page fills in when this is done...",
+              flush=True)
+        threading.Thread(target=warm_up, args=(server, project, classification),
+                         name="warm-up", daemon=True).start()
     stop_on_sigterm()
     try:
         server.serve_forever()

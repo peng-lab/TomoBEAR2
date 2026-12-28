@@ -581,7 +581,7 @@ def test_the_overview_is_let_through_before_the_pictures_modules_and_the_runs(
         monkeypatch: pytest.MonkeyPatch) -> None:
     # Those took 109 and 222 s on nodes that had not read the environment (Munich,
     # 17 December 2026); the page's first request waits only for the overview.
-    server = SimpleNamespace(read=threading.Event(), read_note=None)
+    server = SimpleNamespace(read=threading.Event(), read_note=None, programs=None)
     let_through: list[bool] = []
     monkeypatch.setattr(serve_results, "read_once",
                         lambda project: "read in 0.0 s: 1 series, 0 with picks")
