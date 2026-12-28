@@ -245,9 +245,18 @@ P17 775.
 
 The script matches the other volume to ours and does not resample it. In
 plane it tries the eight turns and mirrors and keeps the best whole-voxel
-shift. In depth it matches each of three slabs on its own. The page reports
-the transform it found, whether the two volumes have the same hand, and an
-UNCERTAIN line when the next best transform scores nearly as high.
+shift. In depth it keeps one offset for all slabs, the volume as it is or
+turned over: the one at which the slabs agree best on average. The page
+reports the transform it found and whether the two volumes have the same
+hand. It says UNCERTAIN when the next best transform in plane, or the other
+way up in depth, scores nearly as high, and then names no hand.
+
+The first version matched each of three slabs on its own. On P8 and P6 the
+slabs scored 0.05 to 0.12 and their offsets spread over 85 and 209 voxels,
+so the authors' slabs were drawn at other depths than ours, and P8 was
+called a mirror image. Both pipelines process every series the same way, so
+the hand cannot differ between series; P35 and P6 came out with the same
+hand. The one-offset fit has not run on these series yet.
 
 The authors' MRC labels name steps this pipeline does differently. They
 exposure-filtered the images ("Exposure filtered on images with 1.1552

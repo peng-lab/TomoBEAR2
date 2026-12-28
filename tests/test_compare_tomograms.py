@@ -75,7 +75,9 @@ def test_the_match_finds_the_transform_the_other_volume_was_given(
     assert plane.inverted is invert
     assert plane.certain, plane
     assert depths.upside_down is upside_down
+    assert depths.certain, depths
     assert [b - a for a, b in zip(depths.ours, depths.other, strict=True)] == [Z_OFFSET] * 3
+    assert min(depths.scores) > 0.9, depths
 
     # Placed as the match says, the other volume's slabs are the pipeline's.
     placed = compare_tomograms.other_in_place(other, plane, depths)
@@ -107,6 +109,52 @@ def test_a_mirror_image_is_told_from_a_turned_volume(name: str, flip, opposite: 
 
     assert plane.certain, (name, plane)
     assert compare_tomograms.mirror_image(plane, depths) is opposite, (name, plane, depths)
+
+
+def test_noisy_volumes_are_placed_in_depth_by_all_slabs_together() -> None:
+    """At a noise where one 10 nm slab correlates about 0.23 with its match, as on
+    P35 against the authors' tomogram, every slab still lands at the true offset."""
+
+    for seed in range(5):
+        ours, other = _pair(seed, 1, True, 7, -9, True, False)
+        rng = np.random.default_rng(1000 + seed)
+        noise = 4.0 * float(ours.std())
+        ours = ours + noise * rng.standard_normal(ours.shape).astype(np.float32)
+        other = (other + 1000.0 * noise * rng.standard_normal(other.shape)).astype(np.float32)
+
+        plane, depths = compare_tomograms.compare(ours, other, VOXEL)
+
+        assert depths.upside_down, (seed, depths)
+        assert depths.certain, (seed, depths)
+        assert depths.offset == Z_OFFSET, (seed, depths)
+        assert [b - a for a, b in zip(depths.ours, depths.other, strict=True)] == [Z_OFFSET] * 3
+        assert max(depths.scores) < 0.4, depths  # the slabs alone are weak
+
+
+def test_a_volume_alike_at_every_depth_is_uncertain_in_depth_and_hand() -> None:
+    """Turned over or not cannot be told in a volume that is the same at every depth,
+    so neither can the hand, whatever the plane says."""
+
+    ours, _ = _pair(1, 0, False, 0, 0, False, False)
+    projection = ours[SHAPE[0] // 4 : 3 * SHAPE[0] // 4].mean(axis=0)
+    other = np.repeat(projection[None], SHAPE[0], axis=0)
+
+    plane, depths = compare_tomograms.compare(ours, other, VOXEL)
+
+    assert plane.certain, plane
+    assert not depths.certain, depths
+    comparison = compare_tomograms.Comparison(
+        label="other",
+        ours_id="TS_01:tomogram:fine:bin4",
+        other_path=Path("other.mrc"),
+        voxel_angstrom=VOXEL,
+        plane=plane,
+        depths=depths,
+        header_labels=(),
+    )
+    caption = compare_tomograms._caption(comparison)
+    assert "UNCERTAIN in depth" in caption
+    assert "hand" not in caption
 
 
 def test_an_unrelated_volume_is_called_uncertain() -> None:

@@ -24,9 +24,13 @@ The other volume is matched to this pipeline's, not resampled:
   page says so.
 - A negative best score means the other volume's contrast is inverted. It is
   then negated for the page, which says so.
-- In depth, each of the three slabs is matched on its own to the other
-  volume's slab that correlates best with it. When the three are found in
-  reverse order, the other volume is upside down; it is then turned over.
+- In depth, every slab of the pipeline's tomogram is correlated with every
+  slab of the other, as it is and turned over, and one offset is kept: the
+  one at which the slabs agree best on average. One slab alone does not
+  place itself: against the authors' P8 and P6 (2026-12-28), three slabs
+  matched on their own scored 0.05 to 0.12, and their offsets spread over
+  85 and 209 voxels. When turned over or not score alike, the page says the
+  depths are uncertain.
 - Turning in plane keeps a volume's hand; mirroring in x and turning over in
   z each reverse it. When exactly one of the two was needed, the two volumes
   are mirror images of each other, and the page says so.
@@ -55,6 +59,8 @@ TARGET_PX = 256
 DEPTH_FRACTIONS = (0.375, 0.5, 0.625)
 """Depths of the three slabs, as fractions of the pipeline tomogram's thickness."""
 UNCERTAIN_RATIO = 1.5
+MIN_DEPTH_OVERLAP = 0.5
+"""Depth offsets are tried while the volumes share this fraction of the thinner one's depth."""
 # Characters per caption line: 6 pt monospace in the page's last column.
 CAPTION_WIDTH = 58
 """The best transform must score this many times the next best to count as certain."""
@@ -181,29 +187,56 @@ def overlap(size_ours: int, size_other: int, shift: int) -> tuple[int, int]:
     return max(0, shift), min(size_ours, size_other + shift)
 
 
-def slab_profile(slab: np.ndarray, volume: np.ndarray, half_width: int) -> np.ndarray:
-    """Correlation of `slab` with each slab of `volume` along z; NaN where none fits."""
+def slab_images(volume: np.ndarray, half_width: int) -> np.ndarray:
+    """Every full slab of `volume` along z, flattened, scaled to unit norm and raveled.
+
+    Rows of slabs that do not fit, or that are blank, are NaN.
+    """
 
     depth = volume.shape[0]
     sums = np.concatenate([np.zeros((1, *volume.shape[1:])), np.cumsum(volume, axis=0)])
-    target = flatten(slab)
-    target_norm = np.sqrt((target**2).sum())
-    profile = np.full(depth, np.nan)
+    images = np.full((depth, volume.shape[1] * volume.shape[2]), np.nan, dtype=np.float32)
     for center in range(half_width, depth - half_width):
-        candidate = flatten(
+        image = flatten(
             (sums[center + half_width + 1] - sums[center - half_width]) / (2 * half_width + 1)
         )
-        norm = target_norm * np.sqrt((candidate**2).sum())
-        profile[center] = (target * candidate).sum() / norm if norm else np.nan
-    return profile
+        norm = np.sqrt((image**2).sum())
+        if norm:
+            images[center] = (image / norm).ravel()
+    return images
+
+
+def diagonal_means(scores: np.ndarray, min_count: int) -> dict[int, float]:
+    """For each offset d, the mean of scores[i, i + d] over the i where both slabs exist.
+
+    Offsets with fewer than `min_count` such pairs are left out.
+    """
+
+    means = {}
+    for offset in range(-(scores.shape[0] - 1), scores.shape[1]):
+        diagonal = np.diagonal(scores, offset=offset)
+        valid = diagonal[np.isfinite(diagonal)]
+        if valid.size >= min_count:
+            means[offset] = float(valid.mean())
+    return means
 
 
 @dataclass(frozen=True)
 class DepthMatch:
+    """Where the other volume's slabs lie: one offset for all depths, turned over or not."""
+
     ours: tuple[int, ...]
     other: tuple[int, ...]
     scores: tuple[float, ...]
     upside_down: bool
+    offset: int
+    score: float
+    runner_up: float
+    """The best mean correlation with the other volume turned the other way."""
+
+    @property
+    def certain(self) -> bool:
+        return self.score > UNCERTAIN_RATIO * max(self.runner_up, 0.0)
 
 
 def match_depths(
@@ -213,7 +246,13 @@ def match_depths(
     factor: int,
     half_width: int,
 ) -> DepthMatch:
-    """Each depth's best slab in the other volume, reduced volumes, other already in plane."""
+    """The depth offset at which the slabs agree best on average; reduced volumes, other in plane.
+
+    Every slab of one volume is correlated with every slab of the other, so the
+    offset and whether the other is upside down are chosen by all depths
+    together: one slab alone correlates too weakly in a real tomogram to place
+    it.
+    """
 
     y0, y1 = overlap(ours.shape[1] * factor, other.shape[1] * factor, plane.dy)
     x0, x1 = overlap(ours.shape[2] * factor, other.shape[2] * factor, plane.dx)
@@ -221,21 +260,32 @@ def match_depths(
     yo = slice((y0 - plane.dy) // factor, (y0 - plane.dy) // factor + (ys.stop - ys.start))
     xo = slice((x0 - plane.dx) // factor, (x0 - plane.dx) // factor + (xs.stop - xs.start))
     sign = -1.0 if plane.inverted else 1.0
-    region = sign * other[:, yo, xo]
+    mine = slab_images(np.asarray(ours[:, ys, xs]), half_width)
+    theirs = slab_images(sign * np.asarray(other[:, yo, xo]), half_width)
+    thinner = min(ours.shape[0], other.shape[0])
+    min_count = max(1, int(MIN_DEPTH_OVERLAP * thinner) - 2 * half_width)
+    best: dict[bool, tuple[float, int]] = {}
+    for turned_over in (False, True):
+        stack = theirs[::-1] if turned_over else theirs
+        means = diagonal_means(mine @ stack.T, min_count)
+        offset = max(means, key=means.__getitem__)
+        best[turned_over] = (means[offset], offset)
+    upside_down = best[True][0] > best[False][0]
+    score, offset = best[upside_down]
+    stack = theirs[::-1] if upside_down else theirs
     depths = tuple(int(round(f * (ours.shape[0] - 1))) for f in DEPTH_FRACTIONS)
-    found, scores = [], []
-    for depth in depths:
-        start, stop = max(0, depth - half_width), depth + half_width + 1
-        slab = ours[start:stop, ys, xs].mean(axis=0)
-        profile = slab_profile(slab, region, half_width)
-        best = int(np.nanargmax(profile))
-        found.append(best)
-        scores.append(float(profile[best]))
-    upside_down = found[0] > found[-1]
-    if upside_down:
-        found = [other.shape[0] - 1 - z for z in found]
+    found = tuple(min(max(z + offset, half_width), other.shape[0] - 1 - half_width) for z in depths)
+    scores = tuple(
+        float(mine[z] @ stack[z_other]) for z, z_other in zip(depths, found, strict=True)
+    )
     return DepthMatch(
-        ours=depths, other=tuple(found), scores=tuple(scores), upside_down=upside_down
+        ours=depths,
+        other=found,
+        scores=scores,
+        upside_down=upside_down,
+        offset=offset,
+        score=score,
+        runner_up=best[not upside_down][0],
     )
 
 
@@ -387,16 +437,19 @@ def _caption(comparison: Comparison) -> str:
         lines.append("UNCERTAIN: the next best transform scores almost as high")
     if plane.inverted:
         lines.append("the other's contrast is inverted: negated here")
-    if depths.upside_down:
+    if not depths.certain:
+        drawn = "turned over" if depths.upside_down else "as it is"
+        lines.append(f"UNCERTAIN in depth: turned over or not score almost alike; drawn {drawn}")
+    elif depths.upside_down:
         lines.append("the other is upside down in z: turned over here")
-    if plane.certain:
+    if plane.certain and depths.certain:
         if mirror_image(plane, depths):
             lines.append("the two are mirror images of each other: opposite hands")
         else:
             lines.append("the two have the same hand")
     lines.append(
-        "depth offsets (other - this, voxels): "
-        + ", ".join(f"{b - a:+d}" for a, b in zip(depths.ours, depths.other, strict=True))
+        f"depth offset (other - this): {depths.offset:+d} voxels; mean correlation "
+        f"{depths.score:+.3f} over the slabs, {depths.runner_up:+.3f} turned the other way"
     )
     lines.append("10 nm slabs, smoothed by 1 voxel; each volume on its own grey scale")
     if comparison.header_labels:
