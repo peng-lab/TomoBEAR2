@@ -26,6 +26,18 @@
 # the network. They go under ~/.cache unless MISS_ALIGNMENT_CACHE_DIR names a
 # folder, and the jobs take that variable from the same shell.
 #
+# miss-alignment 0.3.0 does not bound the teamtomo packages it uses, and their
+# 0.7.0 (22 December 2026) changed the API it calls: torch-affine-utils' R() lost
+# its yx argument, and the run stopped on "R() got an unexpected keyword argument
+# 'yx'" (max, job 4252678). Its own uv.lock pins them at 0.6.0 for Python 3.11 and
+# later, so the environment holds them there:
+#   "$(dirname "$MISS_ALIGNMENT")/python" -m pip install torch-affine-utils==0.6.0
+#     torch-ctf==0.6.0 torch-cubic-spline-grids==0.6.0 torch-fourier-filter==0.6.0
+#     torch-fourier-rescale==0.6.0 torch-fourier-shift==0.6.0
+#     torch-fourier-slice==0.6.0 torch-grid-utils==0.6.0
+#     torch-image-interpolation==0.6.0 torch-subpixel-crop==0.6.0
+#     torch-transform-image==0.6.0
+#
 # Submit from align-missalign. Paths are relative to the root of your clone, as in
 # ryr1-tutorial.toml.
 
