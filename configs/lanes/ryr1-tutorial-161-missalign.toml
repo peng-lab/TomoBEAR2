@@ -1,8 +1,8 @@
 # A third branch of the tutorial's lane for series 161: the AreTomo2 branch's
-# alignment (ryr1-tutorial-161-aretomo.toml) refined by miss-alignment (warpem)
-# with its pretrained models, in their global modes only, to read with
-# scripts/bead_residual.py whether it moves AreTomo2 towards the beads. Not a
-# tutorial step.
+# alignment (docs/tutorials/ryr1/ryr1-tutorial-161-aretomo.toml) refined by
+# miss-alignment (warpem) with its pretrained models, in their global modes only,
+# to read with scripts/bead_residual.py whether it moves AreTomo2 towards the
+# beads. Not a tutorial step.
 #
 # What it shares and what it does not:
 #   shared   motion correction and the coarse alignment of 161, as every branch.
@@ -21,10 +21,10 @@
 # miss-alignment runs as its own program, in its own environment (Python 3.12,
 # torch 2.8 with CUDA 12.9, torch-projectors), set up on max beside the pipeline's;
 # MISS_ALIGNMENT is its executable, in the shell you submit from. Its pretrained
-# models download on first use, which a compute node without internet cannot do:
-# run `"$MISS_ALIGNMENT" download-models` on a login node first, and export
-# MISS_ALIGNMENT_CACHE_DIR to a folder on /fast if the default under ~/.cache is
-# not where the jobs look.
+# models download on first use; fetch them once from that shell before the first
+# submission, `"$MISS_ALIGNMENT" download-models`, so the GPU job does not wait on
+# the network. They go under ~/.cache unless MISS_ALIGNMENT_CACHE_DIR names a
+# folder, and the jobs take that variable from the same shell.
 #
 # Submit from align-missalign. Paths are relative to the root of your clone, as in
 # ryr1-tutorial.toml.
