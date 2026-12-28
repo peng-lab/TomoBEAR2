@@ -122,9 +122,12 @@ lane TOML
     and, for tomograms that lane imported, a missing `[pick] low_pass_angstrom`
     or `ctf_weighting = true` are refused. Without `[run] series` the lane takes
     every series that has a tomogram under the label. A job of the other lane
-    on the same series is busy for it, as any job is.
-  - Its combination is "tomograms of another lane", which has not run on real
-    data.
+    on the same series is busy for it while it makes the tomograms, or the
+    membranes when the search is kept to them or `[membrane_filter]` is
+    present; from its tomograms on, the two run beside each other (since
+    22 December 2026).
+  - Its combination is "tomograms of another lane", which has run on real data
+    (below).
 
 ### Which combinations have run on real data
 
@@ -141,17 +144,23 @@ of EER movies, which `tomobear init` has read since 5 November 2026. A frames
 lane whose `[data] frames` folder holds EER movies counts as an input of its
 own, "EER frames", in each of its four combinations.
 
-Of the lanes of files made elsewhere (since 17 November 2026), one has run on
-real data:
+Of the lanes of files made elsewhere (since 17 November 2026), and of the lanes
+in another lane's tomograms (since 18 December 2026), one each has run on real
+data:
 
 - **tomograms + membranes:** the test of a tomograms lane
   (`scripts/tomograms_lane_test.py`) on `gag-bin8.toml`'s TS_01, in Munich on
   19 November 2026, from the import to the extraction. The volume was that
   series' tomogram as IMOD's tilt wrote it, turned by `clip rotx` as etomo hands
   one over; it came from this pipeline, so no colleague's volume has run yet.
+- **tomograms of another lane:** `gag-bin8-nomask.toml` in `gag5-bin8.toml`'s
+  bin8 tomograms of EMPIAR-10164, in Munich on 23 and 24 December 2026 (job
+  45396812), from `prepare-template` to `extract-particles` on TS_01, TS_03,
+  TS_43 and TS_45, with no mask. Its first job had stopped at `visualize-picks`,
+  which looked for membranes under the lane's own label (fixed in e53dfaf). A
+  search kept to the other lane's membranes has not run.
 
-`tomograms, no membranes`, `picks` and `particles` have not, nor has a lane in
-another lane's tomograms (`[lane] tomogram_variant`). `import-picks` has
+`tomograms, no membranes`, `picks` and `particles` have not. `import-picks` has
 run by hand on the Mac (EMPIAR-10164 TS_01 and its Gag picks), and
 `import-particles` only on synthetic particles.
 

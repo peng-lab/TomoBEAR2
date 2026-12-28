@@ -53,7 +53,11 @@ ONE=${SERIES_LIST[$TASK]}
 
 echo "job         ${SLURM_JOB_NAME:-pick-count} (${SLURM_ARRAY_JOB_ID:-local}_${TASK}) on $(hostname)"
 echo "started     $(date -Is)"
-echo "project     $PROJECT   config $CONFIG   scores $SCORES   series $ONE   count $COUNT"
+# submit_lanes reads which project and series a job works on from these two lines,
+# in lane.sbatch's form, and lets a lane on other series of the project by.
+echo "project     $PROJECT   config $CONFIG"
+echo "series      $ONE"
+echo "scores      $SCORES   count $COUNT"
 echo "tomobear      $(command -v tomobear)"
 echo
 

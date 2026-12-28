@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import pick_count_extract  # noqa: E402
 import reextract_candidates  # noqa: E402
+import submit_lanes  # noqa: E402
 
 FAKE = """#!{python}
 # pytom_extract_candidates as the script calls it: records what it was given and
@@ -202,3 +205,42 @@ def test_the_check_counts_lane_picks_within_a_voxel():
     assert check["matched_share"] == 0.5
     assert check["median_score_difference"] == pytest.approx(0.005)
 
+
+def test_a_task_leaves_a_lane_on_the_projects_other_series_free(tmp_path, monkeypatch):
+    """submit_lanes refuses a lane while a job of its project runs on its series, and
+    reads which series from the job's log. The header once named the series inside
+    its project line, and a resume of gag-bin8-nomask's TS_54 was refused while the
+    array ran on the other four (Munich, 28 December 2026)."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts" / "pick_count_extract.py").write_text("")
+    (root / "scripts" / "activate_env.sh").write_text(f"export CONDA_PREFIX={tmp_path}\n")
+    pytom = tmp_path / "pytom"
+    pytom.mkdir()
+    (pytom / "pytom_extract_candidates.py").write_text("")
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    (shims / "python").symlink_to(sys.executable)
+    env = {
+        "PATH": f"{shims}:{os.environ['PATH']}", "SLURM_SUBMIT_DIR": str(root),
+        "SLURM_JOB_NAME": "hiv5-pickcount", "SLURM_ARRAY_JOB_ID": "77",
+        "SLURM_ARRAY_TASK_ID": "1", "PROJECT": "outputs/hiv5", "CONFIG": "lane.toml",
+        "SCORES": "bin8-nomask", "COUNT": "10", "SERIES": "TS_01 TS_54",
+        "PYTOMO_MP_DIR": str(pytom),
+    }
+    run = subprocess.run(["bash", str(ROOT / "scripts" / "pick_count.sbatch")], env=env,
+                         capture_output=True, text=True, check=True)
+    (root / "slurm-hiv5-pickcount-77_1.log").write_text(run.stdout)
+
+    assert submit_lanes.log_header(root, "77_1") == {
+        "project": "outputs/hiv5", "series": ["TS_54"]}
+    monkeypatch.setattr(submit_lanes, "ROOT", root)  # the project's journal: none
+    task = [{"id": "77_1", "name": "hiv5-pickcount", "state": "RUNNING"}]
+
+    def lane(series: str) -> submit_lanes.Plan:
+        return submit_lanes.Plan(config=Path("lane.toml"), project="outputs/hiv5",
+                                 series=(series,), stages=())
+
+    assert submit_lanes.busy({}, lane("TS_01"), task, root=root) == []
+    (refused,) = submit_lanes.busy({}, lane("TS_54"), task, root=root)
+    assert "works on TS_54" in refused
