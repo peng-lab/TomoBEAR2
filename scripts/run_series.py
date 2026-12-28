@@ -473,8 +473,12 @@ def lane_combination(
         return source, "", ""
     seed = cfg.get("fiducials", {}).get("seed_backend")
     alignment = ALIGNMENTS.get(seed, str(seed))
-    if cfg.get("fine_align", {}).get("backend") == "aretomo":
+    backend = cfg.get("fine_align", {}).get("backend")
+    if backend == "aretomo":
         alignment = "AreTomo"
+    elif backend == "miss-alignment":
+        # No [fiducials]: the alignment it refines is another lane's.
+        alignment = "miss-alignment"
     if source == "frames" and "eer" in movies:
         source = "EER frames"
     return source, alignment, "membranes" if "segment" in cfg else "no membranes"

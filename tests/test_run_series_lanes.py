@@ -805,6 +805,11 @@ def test_a_miss_alignment_lane_refines_another_lanes_alignment_under_its_own_lab
         assert fine[fine.index(flag) + 1] == value, flag
     # Reconstruction takes the refined tomogram's geometry from the alignment.
     assert "--thickness" not in steps["reconstruct-tomogram"]
+    # submit_lanes' untested-combination warning named it "frames + None" (max, 28
+    # December 2026).
+    combination = run_series.lane_combination(config)
+    assert run_series.combination_text(combination) == "frames + miss-alignment + membranes"
+    assert combination not in run_series.RUN_ON_REAL_DATA
 
 
 @pytest.mark.parametrize(
