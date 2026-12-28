@@ -4,6 +4,13 @@ Maps are distributed as gzipped CCP4 files at a predictable path, so no
 directory listing or per-entry layout description is needed (unlike EMPIAR,
 see `empiar.py`). Downloads are cached: an entry already present locally is
 reused rather than re-fetched.
+
+The map comes from the same EBI file server as EMPIAR's data, which refuses
+connections for minutes at a time (max, 28 December 2026: "Connection refused"
+for EMD-54612, the RyR1 lanes' template). It is fetched the way the series are,
+by `empiar.download_file` under `empiar.call_with_retries`: a refusal, a 403 or
+5xx, a connection gone quiet or a transfer cut short is tried again after 30,
+60, 120, 240 and 480 s, resuming from the `.part` the last attempt left.
 """
 
 from __future__ import annotations
@@ -11,9 +18,19 @@ from __future__ import annotations
 import gzip
 import re
 import shutil
+import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
-from urllib.request import urlopen
+
+from tomobear.empiar import (
+    DEFAULT_RETRIES,
+    DEFAULT_RETRY_WAIT_S,
+    DEFAULT_TIMEOUT_S,
+    IncompleteDownloadError,
+    call_with_retries,
+    download_file,
+)
 
 EMDB_MAP_URL_TEMPLATE = (
     "https://ftp.ebi.ac.uk/pub/databases/emdb/structures/EMD-{number}/map/emd_{number}.map.gz"
@@ -49,10 +66,16 @@ def fetch_emdb_map(
     overwrite: bool = False,
     progress: Callable[[str], None] | None = None,
     chunk_size: int = 8 * 1024 * 1024,
+    retries: int = DEFAULT_RETRIES,
+    retry_wait_s: float = DEFAULT_RETRY_WAIT_S,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Path:
     """Download and decompress one EMDB map, reusing a cached copy when present.
 
-    Returns the path of the decompressed `.map` file.
+    Returns the path of the decompressed `.map` file. A failure that waiting may
+    mend is retried (module docstring); one that outlasts `retries` raises
+    `empiar.DownloadGaveUp`, and a 404 is raised at once.
     """
 
     number = normalize_emdb_id(emdb_id)
@@ -64,22 +87,41 @@ def fetch_emdb_map(
 
     url = emdb_map_url(number)
     archive = cache_dir / f"emd_{number}.map.gz"
-    partial = archive.with_suffix(archive.suffix + ".part")
     _emit(progress, f"downloading {url}")
-    with urlopen(url) as response, partial.open("wb") as handle:
-        while True:
-            chunk = response.read(chunk_size)
-            if not chunk:
-                break
-            handle.write(chunk)
-    partial.replace(archive)
 
-    _emit(progress, f"decompressing {archive.name}")
-    temporary = destination.with_suffix(destination.suffix + ".part")
-    with gzip.open(archive, "rb") as source, temporary.open("wb") as handle:
-        shutil.copyfileobj(source, handle)
-    temporary.replace(destination)
-    archive.unlink()
+    def attempt(attempt: int) -> None:
+        # `overwrite` is for the first attempt only: a retry resumes what the
+        # failed one left in the .part.
+        download_file(
+            url,
+            archive,
+            overwrite=overwrite and attempt == 0,
+            chunk_size=chunk_size,
+            progress=progress,
+            timeout_s=timeout_s,
+        )
+        _emit(progress, f"decompressing {archive.name}")
+        temporary = destination.with_suffix(destination.suffix + ".part")
+        try:
+            with gzip.open(archive, "rb") as source, temporary.open("wb") as handle:
+                shutil.copyfileobj(source, handle)
+        except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+            # A gzip cut short that the server announced no size for: not a
+            # file to keep, and asked for again from the start.
+            archive.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
+            raise IncompleteDownloadError(f"{url}: the archive did not decompress ({exc})") from exc
+        temporary.replace(destination)
+        archive.unlink()
+
+    call_with_retries(
+        attempt,
+        what=url,
+        retries=retries,
+        retry_wait_s=retry_wait_s,
+        progress=progress,
+        sleep=sleep,
+    )
     return destination
 
 
