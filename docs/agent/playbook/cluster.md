@@ -116,6 +116,11 @@ install again.
    cryoem.se `ryr1-tutorial-2-mra` was refused to `outputs/ryr1-tutorial`. The
    check now reads that line, gives a waiting job's name to the project beside
    it that carries it, and leaves out a job submitted from another clone.
+3. A task of `scripts/pick_count.sbatch` (jobs `<project>-pickcount`) still
+   waiting in the queue: it has written no log, so it holds every series of
+   its project until it starts. Before 28 December 2026 a running task did
+   too, since its log named the series inside the project line, where the
+   check does not look.
 
 Not refused: an MRA run beside an MRA job of another run, and, since 3 December
 2026, steps that all write under labels of their own (a branch from its own

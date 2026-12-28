@@ -472,7 +472,8 @@ def test_a_copy_of_the_lane_that_made_the_tomograms_is_told_what_it_does_not_rea
 def test_a_lane_in_another_lanes_tomograms_is_a_combination_of_its_own():
     combination = run_series.lane_combination(borrowed_lane())
     assert run_series.combination_text(combination) == "tomograms of another lane"
-    assert combination not in run_series.RUN_ON_REAL_DATA
+    # gag-bin8-nomask in gag5-bin8's tomograms, Munich, 23-24 December 2026.
+    assert combination in run_series.RUN_ON_REAL_DATA
 
 
 def _registry(project: Path, *artifacts: tuple[str, str, str]) -> None:

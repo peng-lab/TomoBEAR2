@@ -1069,6 +1069,7 @@ def test_the_combinations_that_have_run_are_the_ones_pipeline_map_lists():
 @pytest.mark.parametrize(("name", "combination"), [
     ("example", ("frames", "beads", "membranes")),
     ("gag-bin8", ("frames", "beads", "membranes")),
+    ("gag-bin8-nomask", ("tomograms of another lane", "", "")),
     ("ribo-bin8", ("stack", "patches", "no membranes")),
     ("ryr1-bin8", ("frames", "beads", "membranes")),
 ])
