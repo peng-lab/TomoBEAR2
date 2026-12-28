@@ -10,8 +10,9 @@
 # A run of the IsoNet2 step (docs/isonet2_backend.md, "Order of work"). It
 # trains one network on the tomograms of SERIES and restores each, then prints
 # what to check: the STAR IsoNet2 was given (tilt range, defocus), the method and
-# flip it was told, and which side of the wedge was filled. With the defaults it
-# is the short trial on full tomograms, not a control against the paper.
+# flip it was told, and what it kept and changed on each side of the wedge.
+# With the defaults it is the short trial on full tomograms, not a control
+# against the paper.
 #
 # METHOD=isonet2-n2n trains on the even and odd half tomograms instead; HALVES=1
 # makes them first (reconstruct-halves, needs IMOD: IMOD_DIR, or tilt on PATH).
@@ -144,7 +145,7 @@ for series in $SERIES; do
     echo "$series took ${SECONDS} s"
 done
 
-echo "== which side of the wedge was filled"
+echo "== the wedge readout"
 "$PY" "$SCRIPTS/isonet2_wedge_fill.py" --registry "$PROJECT/artifacts.json" \
     --model "isonet2_model:$NAME"
 if [[ -n "${AGAINST:-}" ]]; then

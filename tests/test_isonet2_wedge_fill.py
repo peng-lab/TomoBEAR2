@@ -44,12 +44,7 @@ def _angular(rng: np.random.Generator, low: float, high: float) -> np.ndarray:
     """Random volume (IsoNet2's orientation) whose power lies at angles (low, high) of
     the (kz, kx) plane, at every ky: what a tilt range low..high samples."""
 
-    kz = np.fft.fftfreq(SHAPE[0])[:, None, None]
-    kx = np.fft.fftfreq(SHAPE[2])[None, None, :]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        phi = np.degrees(np.arctan(kz / kx))
-    phi = np.where(kx == 0, 90.0, phi)
-    inside = (phi > low) & (phi < high)
+    inside = _angular_mask(low, high)
     return np.real(np.fft.ifftn(np.fft.fftn(rng.standard_normal(SHAPE)) * inside))
 
 
@@ -59,66 +54,130 @@ def _tomogram(rng: np.random.Generator, low: float = LOW_TILT, high: float = HIG
     return _angular(rng, low, high) + 0.05 * rng.standard_normal(SHAPE)
 
 
+def _restore(
+    rng: np.random.Generator, before: np.ndarray, low: float, high: float, scale: float
+) -> np.ndarray:
+    """What the P6 controls showed IsoNet2 doing (2026-12-28), told low..high is recorded.
+
+    It keeps the angles it is told were recorded and replaces the rest with its
+    own prediction, here noise of power `scale` squared, with a little noise on
+    top so that nothing is kept exactly.
+    """
+
+    inside = _angular_mask(low, high)
+    kept = np.fft.fftn(before) * inside
+    predicted = scale * np.fft.fftn(rng.standard_normal(SHAPE)) * ~inside
+    return np.real(np.fft.ifftn(kept + predicted)) + 0.02 * rng.standard_normal(SHAPE)
+
+
+def _angular_mask(low: float, high: float) -> np.ndarray:
+    kz = np.fft.fftfreq(SHAPE[0])[:, None, None]
+    kx = np.fft.fftfreq(SHAPE[2])[None, None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        phi = np.degrees(np.arctan(kz / kx))
+    phi = np.where(kx == 0, 90.0, phi)
+    return np.broadcast_to((phi > low) & (phi < high), SHAPE)
+
+
 def _readings(before: np.ndarray, after: np.ndarray):
+    """data, and the changes on 'recorded' and on 'missing', over the slabs."""
+
     slabs = isonet2_wedge_fill.slab_tables(before, after, LOW_TILT, HIGH_TILT)
     return (
         isonet2_wedge_fill.estimate([isonet2_wedge_fill.data_side(t) for t in slabs]),
-        isonet2_wedge_fill.estimate([isonet2_wedge_fill.fill_side(t) for t in slabs]),
+        *(
+            isonet2_wedge_fill.estimate([isonet2_wedge_fill.side_change(t, side) for t in slabs])
+            for side in ("recorded", "missing")
+        ),
     )
 
 
+def _paired(before: np.ndarray, first: np.ndarray, second: np.ndarray):
+    pairs = zip(
+        isonet2_wedge_fill.slab_tables(before, first, LOW_TILT, HIGH_TILT),
+        isonet2_wedge_fill.slab_tables(before, second, LOW_TILT, HIGH_TILT),
+        strict=True,
+    )
+    return isonet2_wedge_fill.estimate([isonet2_wedge_fill.paired_change(a, b) for a, b in pairs])
+
+
 def test_the_slab_error_rarely_calls_isotropic_noise_a_side() -> None:
-    """White noise before, more white noise added: no side holds data or gained more.
+    """White noise before, more white noise added: no side holds data or changed more.
 
     At 3 standard errors over 8 slabs, about 2 in 100 such readings cross by
     chance; 20 seeds allow 3 crossings per reading, and an error too small
     (slabs not read on their own, or divided by n) gives far more.
     """
 
-    crossed = {"data": 0, "fill": 0}
+    crossed = {"data": 0, "recorded": 0, "missing": 0, "paired": 0}
     for seed in range(20):
         rng = np.random.default_rng(seed)
         before = rng.standard_normal(SHAPE)
-        data, fill = _readings(before, before + rng.standard_normal(SHAPE))
+        first = before + rng.standard_normal(SHAPE)
+        data, recorded, missing = _readings(before, first)
+        paired = _paired(before, first, before + rng.standard_normal(SHAPE))
         crossed["data"] += data.sign != 0
-        crossed["fill"] += fill.sign != 0
-    assert crossed["data"] <= 3 and crossed["fill"] <= 3, crossed
+        crossed["recorded"] += recorded.sign != 0
+        crossed["missing"] += missing.sign != 0
+        crossed["paired"] += paired.sign != 0
+    assert max(crossed.values()) <= 3, crossed
 
 
-def test_the_readings_find_the_data_and_the_fill_on_their_sides() -> None:
+def test_the_data_reading_finds_the_side_the_data_lie_on() -> None:
     rng = np.random.default_rng(7)
     before = _tomogram(rng)
-
-    data, fill = _readings(before, before + _angular(rng, 21.0, 60.0))
+    data, _, _ = _readings(before, before)
     assert data.sign == 1 and data.above == data.count == 8
-    assert fill.sign == 1, fill
-
-    _, fill = _readings(before, before + _angular(rng, -60.0, -21.0))
-    assert fill.sign == -1, fill
 
     # The data on the mirror side: the range or the orientation is the wrong way round.
     mirrored = _tomogram(rng, -HIGH_TILT, -LOW_TILT)
-    data, _ = _readings(mirrored, mirrored)
+    data, _, _ = _readings(mirrored, mirrored)
     assert data.sign == -1, data
 
 
+def test_a_run_told_the_data_side_is_missing_changes_it_whatever_it_predicts() -> None:
+    """The pair reads the size of the change: a loud prediction reads like a quiet one."""
+
+    rng = np.random.default_rng(5)
+    before = _tomogram(rng)
+    true_range = _restore(rng, before, LOW_TILT, HIGH_TILT, 0.05)
+    for scale in (0.05, 3.0):
+        mirror = _restore(rng, before, -HIGH_TILT, -LOW_TILT, scale)
+        _, recorded, _ = _readings(before, mirror)
+        assert recorded.sign == (-1 if scale < 1 else 1), (scale, recorded)
+        assert _paired(before, true_range, mirror).sign == 1, scale
+
+
+def test_the_p6_controls_read_as_written() -> None:
+    """The tables of the P6 trial (job 4217469) and its mirror (job 4226452) on max.
+
+    The earlier rule, 'missing' minus 'recorded' in the true-range run minus the
+    same in the mirror, gave -3.3 here and called the orientation wrong.
+    """
+
+    true_range = {"recorded": {"change": -0.02}, "missing": {"change": 0.04}}
+    mirror = {"recorded": {"change": -2.97}, "missing": {"change": 0.43}}
+    assert isonet2_wedge_fill.paired_change(true_range, mirror) > 2.9
+
+
 def test_against_compares_a_true_range_run_with_its_mirror(tmp_path: Path, capsys) -> None:
-    """The verdict follows the paired fill and the models' wedge_mirrored, not their order."""
+    """The verdict follows the paired change and the models' wedge_mirrored, not their order."""
 
     rng = np.random.default_rng(3)
     before = _tomogram(rng)
-    fill_missing = before + _angular(rng, 21.0, 60.0)
-    fill_recorded = before + _angular(rng, -60.0, -21.0)
-    again = before + _angular(rng, 21.0, 60.0)
+    as_given = _restore(rng, before, LOW_TILT, HIGH_TILT, 0.05)
+    as_mirror = _restore(rng, before, -HIGH_TILT, -LOW_TILT, 0.05)
     registry = ArtifactRegistry.empty()
     registry.add(_volume_artifact(tmp_path, "TS_01:tomogram:fine", ArtifactKind.TOMOGRAM, before))
     runs = {
-        "true": (False, fill_missing),
-        "mirror": (True, fill_recorded),
-        "repeat": (False, again),
-        # A mirrored run that filled the unrecorded side: IsoNet2 read it mirrored.
-        "upside": (True, fill_missing),
-        "plain": (False, fill_recorded),
+        # IsoNet2 reads the range as written: each run keeps the side it is told.
+        "true": (False, as_given),
+        "mirror": (True, as_mirror),
+        "loud": (True, _restore(rng, before, -HIGH_TILT, -LOW_TILT, 3.0)),
+        "repeat": (False, _restore(rng, before, LOW_TILT, HIGH_TILT, 0.05)),
+        # IsoNet2 reads it mirrored: each run keeps the side it is not told.
+        "upside": (True, _restore(rng, before, LOW_TILT, HIGH_TILT, 0.05)),
+        "plain": (False, _restore(rng, before, -HIGH_TILT, -LOW_TILT, 0.05)),
     }
     for name, (mirrored, volume) in runs.items():
         registry.add(
@@ -158,14 +217,14 @@ def test_against_compares_a_true_range_run_with_its_mirror(tmp_path: Path, capsy
         assert isonet2_wedge_fill.main([*argv, "--against", f"isonet2_model:{second}"]) == 0
         return capsys.readouterr().out
 
-    for first, second in (("true", "mirror"), ("mirror", "true")):
+    for first, second in (("true", "mirror"), ("mirror", "true"), ("true", "loud")):
         report = against(first, second)
         assert "first:      TS_01:tomogram:full:isonet2:true, given the true range" in report
-        assert "IsoNet2 reads the range as this pipeline writes it" in report
-    assert "IsoNet2 reads the range mirrored" in against("plain", "upside")
+        assert "IsoNet2 took it for missing when told so" in report, (first, second)
+    assert "It reads the range mirrored" in against("plain", "upside")
     assert "what training alone changes" in against("true", "repeat")
 
-    # One model's own report keeps the true range and says it was given the mirror.
+    # One model's own report keeps the true range and says what IsoNet2 was told.
     capsys.readouterr()
     assert (
         isonet2_wedge_fill.main(["--registry", str(path), "--model", "isonet2_model:mirror"]) == 0
@@ -174,6 +233,11 @@ def test_against_compares_a_true_range_run_with_its_mirror(tmp_path: Path, capsy
     assert "tilt range: -60.0 .. +21.0" in report
     assert "given:      the mirror" in report
     assert "The tomogram's data lie where the tilt range says" in report
+    [recorded] = [line for line in report.splitlines() if line.startswith("recorded:")]
+    [missing] = [line for line in report.splitlines() if line.startswith("missing:")]
+    assert recorded.endswith("IsoNet2 was told: missing"), recorded
+    assert missing.endswith("IsoNet2 was told: recorded"), missing
+    assert "% power" in recorded
 
 
 def _volume_artifact(

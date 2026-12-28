@@ -1,4 +1,4 @@
-"""Which side of the missing wedge did IsoNet2 fill, on a real tomogram?
+"""What did IsoNet2 keep and what did it change, by side of the missing wedge?
 
 Usage:
     python scripts/isonet2_wedge_fill.py --registry outputs/chlamy/artifacts.json \\
@@ -8,10 +8,10 @@ Usage:
     python scripts/isonet2_wedge_fill.py --registry outputs/chlamy/artifacts.json \\
         --model isonet2_model:<name> --against isonet2_model:<control>
 
-The goal: after a trial run, to see that IsoNet2 put power where the tilt series
-recorded none, not in the mirror of that region. The orientation it is given
-was measured with IMOD on random images (docs/isonet2_backend.md). This repeats
-the question on real data, against the IsoNet2 that actually ran.
+The goal: after a trial run, to see that IsoNet2 takes for missing the side of
+the wedge the tilt series did not record, not its mirror. The orientation it is
+given was measured with IMOD on random images (docs/isonet2_backend.md). This
+repeats the question on real data, against the IsoNet2 that actually ran.
 
 Both volumes, the tomogram and its restored version, are taken in the
 orientation IsoNet2 was given (the canonical one reversed in z). Their power
@@ -20,7 +20,7 @@ spectra are averaged over ky. In the (kz, kx) plane, a tilt theta of
 split by that range and by its mirror [-tilt_max, -tilt_min]:
 
     both       sampled, and so is the mirror: a reference
-    recorded   sampled; the mirror says missing
+    recorded   sampled; the mirror says missing    <- where the data are
     missing    not sampled; the mirror says sampled  <- the true wedge side
     neither    missing either way
 
@@ -29,14 +29,14 @@ cycles per voxel, relative to `both`. That cancels IsoNet2's own
 normalisation. When the tilt range is nearly symmetric, the two side regions
 are thin and the check cannot tell the sides apart: the script says so.
 
-Two readings, each with its noise:
+The readings of one restored tomogram, each with its noise:
 
-    data   'recorded' minus 'missing' before restoration. Positive when the
-           tomogram's data lie where the range says, in the volume as IsoNet2
-           is given it; negative if the range or the orientation is the wrong
-           way round. It needs no IsoNet2.
-    fill   the change on 'missing' minus the change on 'recorded'. Positive
-           when IsoNet2 added more power on the side the series did not record.
+    data       'recorded' minus 'missing' before restoration. Positive when the
+               tomogram's data lie where the range says, in the volume as IsoNet2
+               is given it; negative if the range or the orientation is the wrong
+               way round. It needs no IsoNet2.
+    recorded   the change on 'recorded', and what IsoNet2 was told that side is.
+    missing    the change on 'missing', likewise.
 
 The noise: the crop is cut into SLABS slabs along y (the tilt axis), each read
 on its own, and a reading counts when its mean over the slabs is more than
@@ -44,13 +44,22 @@ SPREAD standard errors from zero. The slabs share the specimen, so the error
 is if anything too small; and it says nothing about how much two trainings of
 the same network differ.
 
-A fill alone does not show which side IsoNet2 took for missing: a network can
-add as much on both sides when the strip is thin. --against compares two
-models slab by slab on every tomogram both restored. A model trained with
-`train-restoration --mirror-wedge` against one given the true range: if IsoNet2
-reads the range as it is written, the true-range run fills 'missing' more than
-the mirrored run does. Two models given the same range: their difference is
-what training alone changes, the yardstick for the first comparison.
+One restored tomogram does not show which side IsoNet2 took for missing.
+--against compares two models slab by slab on every tomogram both restored:
+the size of the change on 'recorded' in one minus that in the other. A model
+trained with `train-restoration --mirror-wedge` against one given the true
+range: in exactly one of the two, IsoNet2 took the side with the data for
+missing. A run that takes a side for recorded is trained to reproduce it
+there, so the run that changed 'recorded' more is the one that took it for
+missing. If that is the mirrored run, IsoNet2 reads the range as it is
+written. Two models given the same range: their difference is what training
+alone changes, the yardstick for the first comparison.
+
+The size, not the signed change, because a network that takes the data side for
+missing replaces it with its own prediction, and nothing says that prediction
+has less power than the data. On P6 it had far less (2026-12-28): the mirrored
+run took 'recorded' from -0.16 to -3.12. An earlier version of this script read
+'missing' minus 'recorded' and called that run the correct one.
 """
 
 from __future__ import annotations
@@ -140,10 +149,21 @@ def data_side(table: dict[str, dict[str, float]]) -> float:
     return table["recorded"]["before"] - table["missing"]["before"]
 
 
-def fill_side(table: dict[str, dict[str, float]]) -> float:
-    """How much more the restoration added on 'missing' than on 'recorded'."""
+def side_change(table: dict[str, dict[str, float]], side: str) -> float:
+    """The change on one side region, 'recorded' or 'missing'."""
 
-    return table["missing"]["change"] - table["recorded"]["change"]
+    return table[side]["change"]
+
+
+def paired_change(first: dict[str, dict[str, float]], second: dict[str, dict[str, float]]) -> float:
+    """The size of the change on 'recorded' in `second` minus that in `first`.
+
+    With `first` given the true range and `second` its mirror, positive when
+    the mirrored run changed the data side more: it took that side for
+    missing, as a mirror would if IsoNet2 reads the range as it is written.
+    """
+
+    return abs(second["recorded"]["change"]) - abs(first["recorded"]["change"])
 
 
 def slab_tables(
@@ -185,6 +205,12 @@ class Estimate:
 
     def __str__(self) -> str:
         return f"{self.mean:+.3f} +- {self.error:.3f} ({self.above} of {self.count} slabs above 0)"
+
+    @property
+    def power(self) -> str:
+        """The mean, a change of log power, as a percentage of power."""
+
+        return f"{100 * (np.exp(self.mean) - 1):+.0f}% power"
 
 
 def estimate(values: Sequence[float]) -> Estimate:
@@ -320,7 +346,6 @@ def _report(registry: Any, restored: Any, crop: int) -> None:
         return
     slabs = slab_tables(before, after, tilt_min, tilt_max)
     data = estimate([data_side(slab) for slab in slabs])
-    fill = estimate([fill_side(slab) for slab in slabs])
     print(
         f"noise:      {len(slabs)} slabs along y; a reading counts beyond {SPREAD:g} "
         "standard errors"
@@ -335,18 +360,26 @@ def _report(registry: Any, restored: Any, crop: int) -> None:
             0: "            Within noise: this tomogram cannot tell where its data lie.",
         }[data.sign]
     )
-    print(f"fill:       change on 'missing' minus change on 'recorded': {fill}")
-    print(
-        {
-            1: "            More power was added on the side the tilt series did not record.",
-            -1: "            More power was added on the side the tilt series recorded.",
-            0: "            Within noise: neither side gained more.",
-        }[fill.sign]
-    )
+    told = _told(mirrored)
+    for side in ("recorded", "missing"):
+        change = estimate([side_change(slab, side) for slab in slabs])
+        noise = ", within noise" if change.sign == 0 else ""
+        print(
+            f"{side + ':':12s}change {change}, {change.power}{noise}; "
+            f"IsoNet2 was told: {told[side]}"
+        )
     print(
         "            Which side IsoNet2 took for missing is read only against a mirrored "
         "control (--against)."
     )
+
+
+def _told(mirrored: bool) -> dict[str, str]:
+    """What IsoNet2 was told each side region is."""
+
+    if mirrored:
+        return {"recorded": "missing", "missing": "recorded"}
+    return {"recorded": "recorded", "missing": "missing"}
 
 
 def _compare_models(
@@ -380,7 +413,7 @@ def _compare_models(
 
 
 def _report_pair(registry: Any, first: Any, second: Any, crop: int, *, control: bool) -> None:
-    """The fill of `first` minus that of `second`, slab by slab on the same tomogram.
+    """`paired_change` of `first` and `second`, slab by slab on the same tomogram.
 
     With `control`, `first` was given the true range and `second` its mirror.
     """
@@ -409,22 +442,27 @@ def _report_pair(registry: Any, first: Any, second: Any, crop: int, *, control: 
         slab_tables(before, after_second, tilt_min, tilt_max),
         strict=True,
     )
-    paired = estimate([fill_side(a) - fill_side(b) for a, b in pairs])
-    print(f"paired:     fill of first minus fill of second: {paired}")
+    paired = estimate([paired_change(a, b) for a, b in pairs])
+    print(f"paired:     size of the change on 'recorded', second minus first: {paired}")
     if not control:
         print(
             "            Both were given the same range, so this is what training alone "
-            "changes: a true-range run must beat its mirror by well beyond it."
+            "changes: a true-range run and its mirror must differ by well beyond it."
         )
         return
     print(
+        "            A run that takes a side for recorded is trained to reproduce it, so "
+        "the run that changed 'recorded' more took it for missing."
+    )
+    print(
         {
-            1: "            The true-range run filled 'missing' more than its mirror did: "
-            "IsoNet2 reads the range as this pipeline writes it.",
-            -1: "            The mirrored run filled 'missing' more: IsoNet2 reads the "
-            "range mirrored, and the orientation it is given is wrong.",
-            0: "            The two fill alike within noise: this tomogram cannot show which "
-            "side IsoNet2 takes for missing.",
+            1: "            The mirrored run changed the recorded side more: IsoNet2 took it "
+            "for missing when told so, and reads the range as this pipeline writes it.",
+            -1: "            The true-range run changed the recorded side more: IsoNet2 took "
+            "it for missing when given the true range. It reads the range mirrored, and the "
+            "orientation it is given is wrong.",
+            0: "            The two changed the recorded side alike within noise: this "
+            "tomogram cannot show which side IsoNet2 takes for missing.",
         }[paired.sign]
     )
 

@@ -172,34 +172,65 @@ been measured; cube 64 or 128 keeps float16.
 
 `scripts/isonet2_wedge_fill.py` reads a restored tomogram against its input in
 the (kz, kx) plane. It splits the plane by the tilt range and by its mirror
-(regions `both`, `recorded`, `missing`, `neither`) and gives two readings:
+(regions `both`, `recorded`, `missing`, `neither`). For one restored tomogram it
+gives:
 
 - **data:** `recorded` minus `missing` before restoration. It is positive when
   the tomogram's data lie where the range says, in the volume as IsoNet2 is
   given it. It needs no IsoNet2 and could come out negative.
-- **fill:** the change on `missing` minus the change on `recorded`.
+- **recorded** and **missing:** the change on each side region, with what
+  IsoNet2 was told that side is.
 
 Each reading is taken on 8 slabs along y and counts only beyond 3 standard
 errors. The slabs share the specimen, so the error is if anything too small.
 It also does not include how much two trainings differ.
 
-A fill alone does not say which side IsoNet2 took for missing. The first trial
-on P6 (2026-12-23, range −46..+35) gave `missing` +0.04 and `recorded` −0.02
-against +0.35 on `neither`. Its data reading on the whole crop was 3.06 (−0.16
-against −3.22).
+One restored tomogram does not say which side IsoNet2 took for missing. The
+control is a run given the mirrored range: `train-restoration --mirror-wedge`,
+or `MIRROR_WEDGE=1` in the trial job. Prediction gives the network the mirror
+too. Such a network is a control, not a restoration. The artifacts keep the
+tomogram's own range and say `wedge_mirrored`.
 
-The control is a run given the mirrored range:
-`train-restoration --mirror-wedge`, or `MIRROR_WEDGE=1` in the trial job.
-Prediction gives the network the mirror too. Such a network is a control, not
-a restoration. The artifacts keep the tomogram's own range and say
-`wedge_mirrored`.
+`--against` compares two models slab by slab on the tomograms both restored. It
+reads the size of the change on `recorded` in one minus that in the other:
 
-`--against` compares two models slab by slab on the tomograms both restored:
-
-- **true range against mirror:** if IsoNet2 reads the range as written, the
-  true-range run fills `missing` more than the mirrored one does;
+- **true range against mirror:** in exactly one of the two runs, IsoNet2 took
+  the side with the data for missing. A run that takes a side for recorded is
+  trained to reproduce it, so the run that changed `recorded` more is that one.
+  If it is the mirrored run, IsoNet2 reads the range as written.
 - **two true-range runs:** what training alone changes, the yardstick for the
   first comparison.
+
+The reading takes the size of the change, not its sign. A run that takes the
+data side for missing replaces it with its own prediction, and that prediction
+could have more power than the data as well as less.
+
+**P6, 2026-12-28 (bin4, range −46..+35, 10 epochs, 300 subtomograms).** The
+original trial (job 4217469), its mirror (4226452) and a repeat (4226453), as
+log power before → after, relative to `both`:
+
+| run | `recorded` (data side) | `missing` |
+|---|---|---|
+| true range | −0.16 → −0.18 | −3.22 → −3.18 |
+| repeat | −0.16 → −0.17 | −3.22 → −3.17 |
+| mirror | −0.16 → **−3.12** | −3.22 → −2.79 |
+
+Told that the data side was missing, IsoNet2 overwrote it: 95% of its power
+went. Given the true range, it kept that side within 0.02. The repeat differs
+from the original by 0.01, about 300 times less than the mirror. So IsoNet2
+reads the range as this pipeline writes it, and the orientation check passed.
+
+The first version of the script read `missing` minus `recorded`, on the
+assumption that IsoNet2 adds power on the side it takes for missing. The
+mirror's large value then came from the power lost on `recorded`, not from
+power gained on `missing`, and the script called the orientation wrong. Its
+synthetic tests modelled the mirror on the same assumption, so they could not
+catch it. They now model what the P6 controls showed: the side IsoNet2 is told
+was recorded is kept, and the rest is replaced by its prediction.
+
+The trial also shows how little 10 epochs fill: `missing` rose by 0.04 to 0.05,
+about 5% of its power. `neither` rose by 0.35 in the true-range runs and by 0.01 in
+the mirror. That difference is not explained.
 
 ## Not done
 
