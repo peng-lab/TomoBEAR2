@@ -186,8 +186,10 @@ the series id.
 ```text
 artifacts.json              the registry: every artifact, its path and parameters
 manifests/<TS>.json         per series: tilt images, angles, raw pixel size, notes
-step_timings.jsonl          one line per step run: seconds, disk delta, exit code,
-                            and (from 27 October 2026) the lane that ran it
+step_timings.jsonl          one line per step run: seconds, what the registry
+                            gained (until 29 December 2026 the project walked on
+                            disk), exit code, and (from 27 October 2026) the lane
+                            that ran it
 emdb-cache/                 maps fetched from EMDB
 reports/                    PDF reports (`tomobear report`)
 qc/<TS>/<step>/             QC records (JSON) for most steps, see below

@@ -87,25 +87,25 @@ def flag(name: str, value: Any) -> Command:
     return [f"--{name}", str(value)]
 
 
-def project_size_bytes(project: Path) -> int:
-    """How much the project occupies, for the per-step delta.
+def registered_size_bytes(project: Path) -> int:
+    """What the project's artifacts occupy as its registry records them, for the
+    per-step delta; 0 before the registry exists.
 
-    Walked rather than asked of the filesystem because the interesting number is
-    what this project holds, not what the volume has free — and on a shared
-    quota the latter moves for reasons that have nothing to do with this run.
-    Other jobs writing into the same project still land in it, so a step's
-    delta is its own only while it runs alone.
+    Each step records the size of what it registers, Zarr stores included, so
+    the registry is read rather than the project walked. Until 29 December 2026
+    the project was walked, a stat of every file of every Zarr store before and
+    after each step: on the Munich cluster the gaps between steps grew to 30-38
+    minutes, about 6 of the 16 hours of gag-bin8-nomask's job (45396812, 23-24
+    December 2026). What a step leaves unregistered, its logs and scratch, is
+    not counted. Another job registering into the same project while a step
+    runs still lands in its delta.
     """
 
-    total = 0
-    for path in project.rglob("*"):
-        try:
-            if path.is_file():
-                total += path.stat().st_size
-        except OSError:
-            # A temporary file a step is still writing may vanish mid-walk.
-            continue
-    return total
+    try:
+        document = json.loads((project / "artifacts.json").read_text())
+    except FileNotFoundError:
+        return 0
+    return sum(artifact.get("size_bytes") or 0 for artifact in document["artifacts"])
 
 
 def record_timing(
@@ -116,7 +116,7 @@ def record_timing(
     lane: str,
     variant: str,
     seconds: float,
-    disk_delta_bytes: int,
+    registered_delta_bytes: int,
     exit_code: int,
     finished_at: datetime | None = None,
     label: str | None = None,
@@ -146,7 +146,9 @@ def record_timing(
         # alone does not say whose a run of them was. Rows before 2026-11-24 lack it.
         "label": label,
         "seconds": round(seconds, 1),
-        "disk_delta_bytes": disk_delta_bytes,
+        # What the registry gained (registered_size_bytes). Rows before 29 December
+        # 2026 carry disk_delta_bytes instead, the project walked on disk.
+        "registered_delta_bytes": registered_delta_bytes,
         "exit_code": exit_code,
         "finished_at": (finished_at or datetime.now(UTC)).isoformat(timespec="seconds"),
     }
@@ -1479,15 +1481,14 @@ def main() -> int:
             # No shell here, so $VAR in a config value would reach the tool
             # literally. Expand it ourselves; printing keeps the readable form.
             expanded = [os.path.expandvars(part) for part in command]
-            disk_before = project_size_bytes(args.project)
+            size_before = registered_size_bytes(args.project)
             # The clock runs around the step alone. Until 2026-10-28 it also ran
-            # through the size walk above, which is not the step's work and grows
-            # with every file the project holds.
+            # through the size walk that stood here, which was not the step's work.
             started = time.monotonic()
             result = subprocess.run(["tomobear", *expanded], check=False)
             elapsed = time.monotonic() - started
             finished = datetime.now(UTC)
-            disk_after = project_size_bytes(args.project)
+            size_after = registered_size_bytes(args.project)
             record_timing(
                 args.project,
                 series=series,
@@ -1495,14 +1496,14 @@ def main() -> int:
                 lane=cfg["lane"]["name"],
                 variant=cfg["lane"]["variant"],
                 seconds=elapsed,
-                disk_delta_bytes=disk_after - disk_before,
+                registered_delta_bytes=size_after - size_before,
                 exit_code=result.returncode,
                 finished_at=finished,
                 label=step_label(command),
             )
             print(
                 f"# {name}: {elapsed / 60:.1f} min, "
-                f"{(disk_after - disk_before) / 1e9:+.2f} GB",
+                f"{(size_after - size_before) / 1e9:+.2f} GB registered",
                 flush=True,
             )
             if result.returncode != 0:
