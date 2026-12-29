@@ -10,6 +10,7 @@ the particles the MRA reads, and a particles lane one series at a time.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -639,6 +640,30 @@ def test_a_particles_lane_imports_its_table_one_series_at_a_time(
     again = import_particles(folder=folder, table_path=table, out=project,
                              series={1: "TS_01", 2: "TS_02"}, variant="bin8")
     assert [result.already_imported for result in again] == [True, True]
+
+
+def test_each_step_records_what_it_added_to_the_registry(
+    tmp_path: Path, particles: list[np.ndarray]  # noqa: F811
+) -> None:
+    folder, table, _ = _folder(tmp_path, particles)
+    config = particles_lane()
+    config["data"].update(particles_folder=str(folder), particles_table=str(table))
+    project = tmp_path / "project"
+
+    ran = _execute(_write_lane(tmp_path, config), project, "TS_01", "TS_02")
+
+    assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+    rows = [json.loads(line)
+            for line in (project / "step_timings.jsonl").read_text().splitlines()]
+    registry = ArtifactRegistry.load(project / "artifacts.json")
+    stacks = {artifact.tilt_series_ids[0]: artifact.size_bytes
+              for artifact in registry.by_kind(ArtifactKind.PARTICLE_STACK)}
+    imports = {row["series"]: row["registered_delta_bytes"] for row in rows
+               if row["step"] == "import-particles"}
+    # The second series' step adds its own stack only, not the first's again.
+    assert imports == stacks and all(stacks.values())
+    assert sum(row["registered_delta_bytes"] for row in rows) == registry.total_size_bytes
+    assert not any("disk_delta_bytes" in row for row in rows)
 
 
 def test_one_series_of_a_table_is_imported_only_with_the_whole_table_named(

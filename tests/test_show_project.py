@@ -13,6 +13,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_series  # noqa: E402
 import show_project  # noqa: E402
 
+from tomobear.artifacts import ArtifactRegistry  # noqa: E402
+from tomobear.models import Artifact, ArtifactKind  # noqa: E402
+
 LANE = tomllib.loads((ROOT / "configs" / "lanes" / "ribo-bin8.toml").read_text())
 FINISHED = "2026-10-27T10:00:00+00:00"
 
@@ -227,17 +230,28 @@ def test_a_crash_points_only_at_a_job_of_the_lane_that_labels_the_step(tmp_path)
 
 def test_a_timing_row_names_the_lane_that_ran_it(tmp_path):
     run_series.record_timing(tmp_path, series="A", step="pick-particles", lane="ribo-bin8",
-                             variant="bin8", seconds=1.0, disk_delta_bytes=0, exit_code=0)
+                             variant="bin8", seconds=1.0, registered_delta_bytes=0, exit_code=0)
     row = json.loads((tmp_path / "step_timings.jsonl").read_text())
     assert (row["lane"], row["variant"]) == ("ribo-bin8", "bin8")
 
 
+def test_the_size_a_step_adds_is_read_from_the_registry(tmp_path):
+    assert run_series.registered_size_bytes(tmp_path) == 0
+    registry = ArtifactRegistry.empty()
+    registry.add(Artifact(kind=ArtifactKind.PICKS, path=Path("a.star"), size_bytes=5))
+    registry.add(Artifact(kind=ArtifactKind.QC, path=Path("b.json")))
+    registry.write(tmp_path / "artifacts.json")
+    # Not a walk: a file nothing registered does not count.
+    (tmp_path / "scratch.mrc").write_bytes(b"\0" * 100)
+    assert run_series.registered_size_bytes(tmp_path) == 5
+
+
 def test_a_timing_row_finishes_when_its_step_did(tmp_path):
-    """Not after the size walk that follows it: the report reads the step's span
+    """Not after the registry read that follows it: the report reads the step's span
     from the finish and the seconds."""
     ended = datetime(2026, 10, 28, 12, 0, 5, 700000, tzinfo=UTC)
     run_series.record_timing(tmp_path, series="A", step="estimate-ctf", lane="ribo-bin8",
-                             variant="bin8", seconds=54.2, disk_delta_bytes=0, exit_code=0,
+                             variant="bin8", seconds=54.2, registered_delta_bytes=0, exit_code=0,
                              finished_at=ended)
     row = json.loads((tmp_path / "step_timings.jsonl").read_text())
     assert (row["finished_at"], row["seconds"]) == ("2026-10-28T12:00:05+00:00", 54.2)
@@ -258,7 +272,7 @@ def _labels(config: dict) -> dict[str, str]:
 def test_a_timing_row_records_the_label_its_step_ran_under(tmp_path):
     run_series.record_timing(tmp_path, series="161", step="fine-align-tilt-series",
                              lane="ryr1-tutorial-161-aretomo", variant="bin8-aretomo",
-                             seconds=1.0, disk_delta_bytes=0, exit_code=0, label="aretomo")
+                             seconds=1.0, registered_delta_bytes=0, exit_code=0, label="aretomo")
     assert json.loads((tmp_path / "step_timings.jsonl").read_text())["label"] == "aretomo"
 
 

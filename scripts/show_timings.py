@@ -22,6 +22,15 @@ from pathlib import Path
 
 from terminal_colors import RED, padded, wanted
 
+# The key rows written before 29 December 2026 carry instead: the project walked on
+# disk, logs, scratch and other jobs' writes included.
+WALKED = "disk_delta_bytes"
+
+
+def gigabytes(entry: dict) -> float:
+    """What the step added: the registry's gain, or what the walk found."""
+    return entry.get("registered_delta_bytes", entry.get(WALKED, 0)) / 1e9
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -56,9 +65,9 @@ def main() -> int:
     for step in order:
         entries = by_step[step]
         minutes = sorted(entry["seconds"] / 60.0 for entry in entries)
-        gigabytes = sorted(entry["disk_delta_bytes"] / 1e9 for entry in entries)
+        sizes = sorted(gigabytes(entry) for entry in entries)
         median = minutes[len(minutes) // 2]
-        median_gb = gigabytes[len(gigabytes) // 2]
+        median_gb = sizes[len(sizes) // 2]
         print(
             f"{step:26} {len(entries):>4} {median:>11.1f} {minutes[-1]:>8.1f} "
             f"{median_gb:>+10.2f}"
@@ -70,7 +79,7 @@ def main() -> int:
     for series in sorted(by_series):
         entries = by_series[series]
         total_minutes = sum(entry["seconds"] for entry in entries) / 60.0
-        total_gb = sum(entry["disk_delta_bytes"] for entry in entries) / 1e9
+        total_gb = sum(gigabytes(entry) for entry in entries)
         failed = sum(1 for entry in entries if entry["exit_code"] != 0)
         # Red on a terminal when a step of the series failed.
         failed_text = padded(str(failed), 7, RED if failed else None, wanted(), right=True)
@@ -90,7 +99,7 @@ def main() -> int:
             for series in complete
         ]
         per_series_gb = [
-            sum(entry["disk_delta_bytes"] for entry in by_series[series]) / 1e9
+            sum(gigabytes(entry) for entry in by_series[series])
             for series in complete
         ]
         median_hours = sorted(per_series)[len(per_series) // 2]
@@ -106,6 +115,15 @@ def main() -> int:
         print()
         print("Wall-clock as measured, which is not GPU-hours: a step that waited")
         print("on the filesystem or shared a node counts here and would not there.")
+    print()
+    print("GB: what the registry gained, as each step recorded the size of what it "
+          "registered;")
+    print("logs and scratch are not counted.")
+    walked = sum(1 for row in rows if WALKED in row)
+    if walked:
+        print(f"{walked} of {len(rows)} rows are older (before 29 December 2026): the project "
+              "walked on disk,")
+        print("logs, scratch and other jobs' writes meanwhile included.")
     return 0
 
 
