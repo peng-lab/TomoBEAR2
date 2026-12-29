@@ -176,17 +176,27 @@ shifts (configs/lanes/ryr1-tutorial-161-missalign.toml; max, 28 December 2026).
 It refined the 25 views in the tomogram and kept the other 4 (z 0 to 3, −46 to
 −37 deg, no Thon rings) from AreTomo2 unrefined, at AreTomo2's axis. On the 25
 it moved the axis +4.9 ± 0.4 nm, read from its moves by `tomobear report` on 29
-December. This script counted all 29 views on 28 December and read 0.435 nm
-(rms 0.521), the axis 0.86 nm off against AreTomo2's 3.37, and 0.431 nm with
-the axis moved, against AreTomo2's 0.439. Those numbers mix two axes: the
-25-view move, with the 4 views unmoved, gives 2.42 nm over the 29, against the
-2.51 measured. With each axis moved, AreTomo2 was closer on all 11 views from
-−42 to −12 deg, and miss-alignment on 16 of the 18 from −9 to +42. The 4 kept
-views are among the 11, which may explain it; that has not been checked. The
-script now leaves out views a refined alignment kept unrefined, and the 25-view
-comparison has not been run. The beads were in its images, and it may have
-found them: on a lamella without beads it is untested. One series and one run
-(playbook A-14).
+December. On those 25 views (29 December), this script reads a mean residual of
+0.372 nm (rms 0.442), against 0.459 for AreTomo2, 0.637 for AreTomo3 and 0.301
+for the bead alignment (tiltalign's leave-out error 0.424). The beads move
+miss-alignment's axis by −0.87 nm, AreTomo2's by +4.08 and AreTomo3's by +9.30
+(+3.37 and +8.92 over all 29 views): it moved the axis 0.87 nm past where the
+beads put it. That is 4.95 nm between the two, against the +4.9 ± 0.4 read from
+the moves. Both read the same shifts, so the agreement checks the reading, not
+the alignment. With each axis turned and moved, miss-alignment leaves 0.371 nm
+and AreTomo2 0.402, view by view:
+- from −9 to +42 deg, miss-alignment is closer on 16 of 18 views, one tied;
+- from −30 to −12 deg, the two are within 0.03 nm of each other;
+- the ends are still the worst: at +42 deg miss-alignment leaves 0.62 nm,
+  against the bead alignment's 0.41.
+
+On 28 December this script counted all 29 views and read 0.435 nm, the axis
+0.86 nm off against AreTomo2's 3.37. It also found AreTomo2 closer on all 11
+views from −42 to −12 deg. Those numbers mixed two axes: the 25-view move, with
+the 4 kept views unmoved, gives 2.42 nm over the 29, against the 2.51 measured.
+The script now leaves out views a refined alignment kept unrefined. The beads
+were in its images, and it may have found them: on a lamella without beads it
+is untested. One series and one run (playbook A-14).
 
 ## Lane config
 

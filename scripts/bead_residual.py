@@ -44,7 +44,8 @@ views it kept from the alignment it started from without refining them, which
 its QC lists (views_kept_z_values); they are left out for every alignment, since
 they are the starting alignment's and sit at its tilt axis, not the refined one's.
 On RyR1 161 (28 December 2026), with its 4 such views counted, miss-alignment's
-4.9 nm move of the axis on its 25 refined views read as 2.5 nm.
+4.9 nm move of the axis on its 25 refined views read as 2.5 nm; over the 25 alone
+(29 December), as 4.95.
 --with-unrefined-views counts them. Nothing is written; reading the bead model needs
 IMOD's model2point.
 

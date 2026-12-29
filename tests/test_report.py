@@ -756,7 +756,9 @@ def test_on_161_the_mean_move_was_not_where_the_axis_moved() -> None:
     otherwise. bead_residual.py counted 29 views, 4 of which (z 0 to 3, -46 to -37°)
     miss-alignment kept from AreTomo2 unrefined, and found the axis moved by 3.37 - 0.86
     = 2.51 nm; the split of these moves, over those 29 views with the 4 unmoved, gives
-    2.42 nm, and over the 25 refined views 4.9."""
+    2.42 nm, and over the 25 refined views 4.9. Over the 25 alone (29 December) the
+    beads found 4.08 + 0.87 = 4.95 nm. The beads read the same shifts, so this holds
+    the reading of the moves to the beads', not the alignment to the truth."""
 
     assert _ACROSS_161.mean() == pytest.approx(0.17, abs=0.005)
     assert _ALONG_161.mean() == pytest.approx(-0.04, abs=0.005)
@@ -766,6 +768,7 @@ def test_on_161_the_mean_move_was_not_where_the_axis_moved() -> None:
     assert split is not None
     assert split.axis_move_nm == pytest.approx(4.92, abs=0.01)
     assert 0.3 < split.axis_move_sd_nm < 0.5
+    assert split.axis_move_nm == pytest.approx(4.08 + 0.87, abs=split.axis_move_sd_nm)
     # Each view's own move is about half what is left after the mean (the QC's 0.32 nm):
     # most of that was the axis's, drawn across the axis as a curve, high at both ends.
     beyond_mean = np.hypot(_ACROSS_161 - _ACROSS_161.mean(), _ALONG_161 - _ALONG_161.mean())

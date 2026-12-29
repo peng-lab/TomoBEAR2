@@ -3,10 +3,11 @@
 # miss-alignment (warpem) with its pretrained models, in their global modes only,
 # to read with scripts/bead_residual.py whether it moves AreTomo2 towards the
 # beads. Not a tutorial step. It ran on max (28 December 2026): on the 25 views
-# in the tomogram it moved the tilt axis +4.9 nm (tomobear report). The first
-# bead reading (0.435 nm against AreTomo2's 0.504, the axis 0.86 nm off against
-# 3.37) also counted the 4 views it kept from AreTomo2 unrefined, so it mixed two
-# axes; the 25-view comparison is still to run (playbook A-14).
+# in the tomogram it moved the tilt axis +4.9 nm (tomobear report). On those 25
+# the beads read 0.372 nm against AreTomo2's 0.459, and the axis 0.87 nm past
+# where they put it, against AreTomo2's 4.08 nm short (29 December). The first
+# reading also counted the 4 views it kept from AreTomo2 unrefined, so it mixed
+# two axes (playbook A-14).
 #
 # What it shares and what it does not:
 #   shared   motion correction and the coarse alignment of 161, as every branch.

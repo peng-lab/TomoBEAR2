@@ -709,12 +709,29 @@ column of the report's summary table is empty for it.
   tomogram. The 4 left out of it for having no Thon rings (z 0 to 3, −46 to
   −37°) it kept from AreTomo2 unrefined, at AreTomo2's axis. On the 25 it
   moved the axis +4.9 ± 0.4 nm.
-- `bead_residual.py` counted all 29 tilts on 28 December: a mean bead residual
-  of 0.435 nm against AreTomo2's 0.504, and the axis 0.86 nm off where the
-  beads put it, against AreTomo2's 3.37. Those numbers mix two axes. The
-  25-tilt move, with the 4 kept tilts unmoved, gives 2.42 nm over the 29,
-  against the 2.51 measured. Since 29 December the script leaves out tilts a
-  refined alignment kept unrefined. The 25-tilt comparison has not been run.
+- On the 25 refined tilts (`bead_residual.py`, 29 December) its mean bead
+  residual is 0.372 nm, AreTomo2's 0.459, AreTomo3's 0.637. tiltalign's is
+  0.301, but it was fitted to these beads; its leave-out error, 0.424 nm, is
+  the number to set beside the others.
+- The beads would move miss-alignment's axis by −0.87 nm, AreTomo2's by
+  +4.08 nm. So it moved the axis 0.87 nm past where the beads put it.
+- The best axis move alone takes AreTomo2 to 0.402 nm. miss-alignment reaches
+  0.372 nm, and 0.371 nm with its own axis moved. With each axis moved, tilt
+  by tilt:
+  - from −9 to +42° it is closer than AreTomo2 on 16 of 18 tilts, one tied;
+  - from −30 to −12° the two are within 0.03 nm of each other.
+- Its worst tilts are at the ends: +42° leaves 0.62 nm, against tiltalign's
+  0.41.
+- The two bead axis moves differ by 4.95 nm; the page's fit of the moves gives
+  +4.9 ± 0.4. Both read the same shifts, differing only in how the beads weigh
+  the tilts. Their agreement checks the bookkeeping (tilts, signs, the reading
+  of the plot), not the alignment.
+- The first reading, on 28 December, counted all 29 tilts: 0.435 nm, and the
+  axis 0.86 nm off against AreTomo2's 3.37. It mixed two axes:
+  - the 25-tilt move, with the 4 kept tilts unmoved, gives 2.42 nm over the 29;
+  - the beads measured 2.51.
+- Since 29 December the script leaves out tilts a refined alignment kept
+  unrefined.
 - Such a lane's report reads two fine-alignment QCs: miss-alignment's and that
   of the alignment it started from. The page is drawn from miss-alignment's,
   the verdict is the worse of the two, and the other's warnings carry its QC's
@@ -728,17 +745,18 @@ pipeline measures it.
 
 **What not to do:** put the moves or the score beside bead or patch residuals;
 read the mean move as the axis move; read a large axis move as a fault, since
-it is the correction; compare a refined alignment on the beads over tilts it
-did not refine (`--with-unrefined-views` does); conclude from one series that
-it finds the tilt axis on lamellae without beads.
+on 161 it was mostly a correction; take the page's axis move agreeing with the
+beads' as a check of the alignment; compare a refined alignment on the beads
+over tilts it did not refine (`--with-unrefined-views` does); conclude from one
+series that it finds the tilt axis on lamellae without beads.
 
 **Applies to:** miss-alignment 0.3.0 with its pretrained models, global
 iterations 1 to 4; the report's page, with the axis move, since 29 December
 2026.
 
 **Source:** RyR1 series 161, max, 28 December 2026 (jobs 4252736 to 4252738),
-read with `scripts/bead_residual.py` and, on 29 December, with `tomobear
-report`; the score and its models in miss-alignment's source
+read with `scripts/bead_residual.py` over 29 tilts on 28 December and over the
+25 refined on 29 December, and with `tomobear report` on 29 December; the score and its models in miss-alignment's source
 (`alignment/optimize_global.py`, `alignment/statistics.py`, `infer.py`).
 
 ## Questions for reviewers
