@@ -208,7 +208,15 @@ def write_picks_visualization(
     point2model = resolve_imod_executable("point2model", context)
 
     tilt_series_id = str(tomogram.parameters.get("tilt_series_id", "tomogram"))
+    # Each label of picks gets a folder of its own, as --variant promises. Until
+    # 29 December 2026 every lane wrote picks_view/<series>/, so a second lane
+    # searching the same tomograms stopped on the first lane's view
+    # (gag5-bin8-n6000 on gag-bin8-nomask's, job 45647384, Munich), or replaced
+    # it under --overwrite. The tomogram is converted again for each label, about
+    # 1.8 GB a series in hiv5's bin8 tomograms, and as much for the segmentation.
     directory = out / "picks_view" / tilt_series_id
+    if picks.variant is not None:
+        directory = directory / picks.variant
     tomogram_path = directory / f"{tilt_series_id}.mrc"
     picks_path = directory / f"{tilt_series_id}_particles.star"
     script_path = directory / f"{tilt_series_id}_open_in_chimerax.cxc"

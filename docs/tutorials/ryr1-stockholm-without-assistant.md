@@ -492,21 +492,22 @@ Look at:
   of picks by score, each turned to the template's orientation. Good picks look
   like the template; the low-score end is where the false ones are.
 
-**The picks in 3D.** `visualize-picks` has written, per series,
-`outputs/ryr1-tutorial/picks_view/<series>/`: the tomogram as `<series>.mrc`, a
-`<series>_open_in_chimerax.cxc` for ChimeraX with ArtiaX, and the picks as
-`<series>_picks.mod` for 3dmod. The folder holds everything it opens, so copy
-it whole to your laptop, some 300–400 MB a series (measured at MDC):
+**The picks in 3D.** `visualize-picks` has written, per series, in a folder
+named after the lane's label, `outputs/ryr1-tutorial/picks_view/<series>/bin8/`:
+the tomogram as `<series>.mrc`, a `<series>_open_in_chimerax.cxc` for ChimeraX
+with ArtiaX, and the picks as `<series>_picks.mod` for 3dmod. The folder holds
+everything it opens, so copy the series' folder whole to your laptop, some
+300–400 MB a series (measured at MDC):
 
 ```bash
 scp -r "$CLONE/outputs/ryr1-tutorial/picks_view/039" .
 ```
 
-Then, on the laptop, open `039/039_open_in_chimerax.cxc` in ChimeraX, or the
+Then, on the laptop, open `039/bin8/039_open_in_chimerax.cxc` in ChimeraX, or the
 tomogram with its picks in 3dmod:
 
 ```bash
-3dmod 039/039.mrc 039/039_picks.mod
+3dmod 039/bin8/039.mrc 039/bin8/039_picks.mod
 ```
 
 ArtiaX did not start in ChimeraX 1.12 for one of the organizers (a NumPy

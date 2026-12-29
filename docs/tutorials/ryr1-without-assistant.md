@@ -360,10 +360,11 @@ computer, or open it on max. Look at:
   of picks by score, each turned to the template's orientation. Good picks look
   like the template; the low-score end is where the false ones are.
 
-To see the picks in 3D, `visualize-picks` has written, per series,
-`outputs/ryr1-tutorial/picks_view/<series>/`: a `.cxc` for ChimeraX (with
-ArtiaX), and the tomogram `.mrc` with the picks as a `.mod` for 3dmod. Open one
-or two series: do the picks sit on density at the membranes?
+To see the picks in 3D, `visualize-picks` has written, per series, in a folder
+named after the lane's label, `outputs/ryr1-tutorial/picks_view/<series>/bin8/`:
+a `.cxc` for ChimeraX (with ArtiaX), and the tomogram `.mrc` with the picks as a
+`.mod` for 3dmod. Open one or two series: do the picks sit on density at the
+membranes?
 
 ## 9. A branch: 161 aligned by AreTomo2 (optional)
 

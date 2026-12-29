@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -462,6 +463,35 @@ def test_export_refuses_to_clobber_without_overwrite(tmp_path: Path) -> None:
     export = _visualize(tmp_path, tomogram=tomogram, picks=picks, out=out, overwrite=True)
     assert export.chimerax_script_path.is_file()
     assert export.imod_model_path.is_file()
+
+
+def test_each_label_of_picks_gets_a_view_of_its_own(tmp_path: Path) -> None:
+    """Every lane wrote picks_view/<series>/ until 29 December 2026, so a second
+    lane searching the same tomograms stopped on the first lane's view
+    (gag5-bin8-n6000 on gag-bin8-nomask's, job 45647384, Munich). Labelled picks
+    get a folder under their label; picks with none keep the series' folder."""
+
+    tomogram = _tomogram(tmp_path)
+    plain = _picks(tmp_path, tomogram)
+    labelled = {
+        label: plain.model_copy(update={"id": f"{plain.id}:{label}", "variant": label})
+        for label in ("bin8", "bin8-n6000")
+    }
+    out = tmp_path / "outputs"
+
+    views = {label: _visualize(tmp_path, tomogram=tomogram, picks=picks, out=out)
+             for label, picks in labelled.items()}
+    views[None] = _visualize(tmp_path, tomogram=tomogram, picks=plain, out=out)
+
+    series = out / "picks_view" / "TS_TEST"
+    assert {label: view.directory for label, view in views.items()} == {
+        "bin8": series / "bin8", "bin8-n6000": series / "bin8-n6000", None: series}
+    for label, view in views.items():
+        record = json.loads((view.directory / "export.json").read_text())
+        assert record["picks_id"] == (plain if label is None else labelled[label]).id
+        assert view.imod_model_path.parent == view.directory
+    with pytest.raises(FileExistsError, match="picks visualization already exists"):
+        _visualize(tmp_path, tomogram=tomogram, picks=labelled["bin8"], out=out)
 
 
 def test_export_requires_a_voxel_size(tmp_path: Path) -> None:

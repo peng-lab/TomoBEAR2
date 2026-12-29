@@ -681,7 +681,9 @@ def test_picks_of_a_lane_in_another_lanes_tomograms_are_shown_without_its_membra
     """gag-bin8-nomask searched gag5-bin8's bin8 tomograms with no mask, and
     visualize-picks stopped on "no segmentation for TS_01 with variant
     'bin8-nomask'" (job 45355787, Munich, 22 December 2026): the membranes were
-    the other lane's. The view leaves them out; a masked search still refuses."""
+    the other lane's. The view leaves them out; a masked search still refuses.
+    Both views go to one project, as on the cluster, where the second lane's view
+    later stopped on the first's (job 45647384, 29 December 2026)."""
 
     registry_path, manifest_path = _series_registry(tmp_path)
     registry = ArtifactRegistry.load(registry_path)
@@ -722,7 +724,7 @@ def test_picks_of_a_lane_in_another_lanes_tomograms_are_shown_without_its_membra
     def show(variant: str) -> str:
         result = CliRunner().invoke(cli.app, [
             "visualize-picks", "--manifest", str(manifest_path), "--registry",
-            str(registry_path), "--out", str(tmp_path / variant), "--variant", variant,
+            str(registry_path), "--out", str(tmp_path), "--variant", variant,
             "--sphere-radius-px", "3", "--imod-dir", str(_imod_dir()),
         ])
         assert result.exit_code == 0, result.output
@@ -730,6 +732,9 @@ def test_picks_of_a_lane_in_another_lanes_tomograms_are_shown_without_its_membra
 
     assert "wrote segmentation" not in show("bin8-nomask")
     assert "wrote segmentation" in show("bin8")
+    views = tmp_path / "picks_view" / "TS_TEST"
+    assert (views / "bin8-nomask" / "TS_TEST_picks.mod").is_file()
+    assert (views / "bin8" / "TS_TEST_segmentation.mrc").is_file()
 
 
 def test_extraction_cuts_the_filtered_picks_into_the_lane_s_particles(
