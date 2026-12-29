@@ -151,6 +151,35 @@ def test_the_lane_s_extraction_is_repeated_with_its_mask_at_the_larger_count(tmp
     assert "3 of the lane's 3 picks among the first 3 (100.0%)" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lane_seed, warned", [(5, True), (9, False), (None, False)],
+                         ids=["another seed", "the same seed", "no job on record"])
+def test_the_check_says_when_the_two_searches_drew_different_seeds(
+        tmp_path, capsys, lane_seed, warned):
+    # Before 29 December 2026 every search drew its own random-phase seed, and then
+    # only the strongest picks agree (P-12): the check alone read as a failure.
+    project, lane, fake, _, _, _ = _setup(tmp_path)
+    registry_path = project / "artifacts.json"
+    registry = ArtifactRegistry.load(registry_path)
+    unmasked = registry.get("TS_X:picks:full:pytom-match-pick:bin8-nomask")
+    job = Path(str(unmasked.parameters["pytom_job_json_path"]))
+    job.write_text(json.dumps({**json.loads(job.read_text()), "rng_seed": 9,
+                               "random_phase_correction": True}))
+    if lane_seed is not None:
+        masked = registry.get("TS_X:picks:full:pytom-match-pick:bin8")
+        lane_job = masked.path.parent / "masked_job.json"
+        lane_job.write_text(json.dumps({"rng_seed": lane_seed, "random_phase_correction": True}))
+        registry.add(masked.model_copy(update={"parameters": {
+            **masked.parameters, "pytom_job_json_path": str(lane_job)}}), replace=True)
+        registry.commit(registry_path)
+
+    assert _run(project, lane, fake) == 0
+
+    summary = json.loads((project / "pick-count" / "TS_X_summary.json").read_text())
+    assert summary["random_phase_seeds"] == {"scores": 9, "lane": lane_seed}
+    printed = capsys.readouterr().out
+    assert ("random-phase seeds differ (9 and 5)" in printed) is warned
+
+
 def test_a_second_run_does_not_write_over_the_first(tmp_path):
     project, lane, fake, *_ = _setup(tmp_path)
     assert _run(project, lane, fake) == 0

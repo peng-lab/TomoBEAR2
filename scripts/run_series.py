@@ -301,7 +301,7 @@ LANE_KEYS: dict[str, frozenset[str]] = {
         "cut_off", "tophat_filter", "low_pass_angstrom", "random_phase_correction",
         "ctf_weighting", "per_tilt_weighting", "spectral_whitening", "gpu_ids",
         "volume_split", "use_segmentation_mask", "segmentation_mask_dilation_px",
-        "keep_score_volume",
+        "keep_score_volume", "rng_seed",
     }),
     # filter-picks' options, one key each; present, the picks are narrowed by their
     # distance and orientation to the membrane before extraction.
@@ -1148,6 +1148,9 @@ def _picking_steps(
              *flag("pytom-tophat-filter", pick.get("tophat_filter")),
              *flag("pytom-low-pass", pick.get("low_pass_angstrom")),
              *flag("pytom-random-phase-correction", pick.get("random_phase_correction")),
+             # Left out: pick-particles' fixed seed, so a lane run again picks the same.
+             # Another seed is another draw of the noise map, not a better search.
+             *flag("pytom-rng-seed", pick.get("rng_seed")),
              # pick-particles weights by |CTF| unless told not to, so off is a flag too.
              *([] if pick.get("ctf_weighting") is None else [
                  "--pytom-ctf-weighting" if pick["ctf_weighting"]

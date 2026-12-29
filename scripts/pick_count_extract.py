@@ -23,8 +23,10 @@ The masked lane kept no score volume. gag-bin8-nomask searched the same
 tomograms with the same template settings and no mask, and kept its volumes.
 pytom applies a search mask by zeroing the scores outside it, at the match and
 again at the extraction, so the unmasked scores with the masked lane's mask given
-at extraction are the masked search's scores, up to the random-phase correction,
-which each search draws from its own seed. The mask is rebuilt from the masked
+at extraction are the masked search's scores, up to the random-phase correction's
+seed. Searches before 29 December 2026 drew one each, and then only the strongest
+picks agree (P-12 in the picking playbook): the summary records both seeds, and
+the check says when they differ. The mask is rebuilt from the masked
 picks' segmentation and the lane's dilation, and refused unless it admits the
 share of the tomogram the masked search recorded (scripts/mask_vlp_caps.py). As a
 check, the first picks, as many as the masked lane took, are compared with the
@@ -124,6 +126,20 @@ def compare(first_xyz: np.ndarray, first_score: np.ndarray, lane_xyz: np.ndarray
         "median_score_difference": float(np.median(difference)) if found.any() else None,
         "largest_score_difference": float(np.max(np.abs(difference))) if found.any() else None,
     }
+
+
+def search_seed(picks: Artifact) -> int | None:
+    """The random-phase seed the picks' pytom job records, when the job file is there
+    and the search corrected for random phases; None otherwise."""
+
+    job = picks.parameters.get("pytom_job_json_path")
+    if not isinstance(job, str) or not Path(job).is_file():
+        return None
+    payload = json.loads(Path(job).read_text())
+    seed = payload.get("rng_seed")
+    if not payload.get("random_phase_correction") or not isinstance(seed, int):
+        return None
+    return seed
 
 
 def rebased_job(job: Path, work: Path, tomogram_mrc: Path, whitening: Path | None) -> dict:
@@ -276,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     check = compare(xyz[: len(lane_xyz)], score[: len(lane_xyz)], lane_xyz, lane_score)
     stats = json.loads(job.read_text()).get("job_stats") or {}
     cut = far_cut_off(stats)
+    seeds = {"scores": search_seed(scores_picks), "lane": search_seed(lane_picks)}
     summary = {
         "series": args.series,
         "label": label,
@@ -286,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         "scores_descending": order_kept,
         "lowest_score": float(score.min()) if len(score) else None,
         "check_against_lane": check,
+        "random_phase_seeds": seeds,
         "one_false_positive_cut_off": cut,
         "above_cut_off": int((score >= cut).sum()) if cut is not None else None,
         "lane_above_cut_off": int((lane_score >= cut).sum()) if cut is not None else None,
@@ -298,6 +316,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  check: {check['matched']} of the lane's {check['lane_picks']} picks among the "
           f"first {check['compared']} ({check['matched_share']:.1%}), median score difference "
           f"{check['median_score_difference']}")
+    if None not in seeds.values() and seeds["scores"] != seeds["lane"]:
+        print(f"  the two searches' random-phase seeds differ ({seeds['scores']} and "
+              f"{seeds['lane']}): only their strongest picks are expected to agree (P-12 in "
+              "the picking playbook)")
     if cut is not None:
         print(f"  pytom's one-false-positive cut-off {cut:.4f}: {summary['above_cut_off']} "
               f"picks above it, the lane's {summary['lane_above_cut_off']}")

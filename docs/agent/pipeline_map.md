@@ -520,6 +520,9 @@ checks the files and the answers on the imports' lists before the queue.
   - `tophat_filter`, `random_phase_correction`, `per_tilt_weighting`,
     `spectral_whitening` → the matching `--pytom-*` flags;
   - `ctf_weighting` → `--pytom-ctf-weighting` or its `--no-` form;
+  - `rng_seed` → `--pytom-rng-seed`: the seed of the random-phase noise map.
+    Left out, pick-particles' 321, so a lane run again picks the same; before
+    29 December 2026 every search drew its own (P-12 in the picking playbook);
   - `gpu_ids`* → `--pytom-gpu-ids`;
   - `volume_split` → `--pytom-volume-split` (e.g. `"2,2,1"`);
   - `keep_score_volume` → `--pytom-keep-score-volume`: the score and angle

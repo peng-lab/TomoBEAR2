@@ -469,6 +469,46 @@ bin8-2x-mftest), and `scripts/compare_filter_classes.py` against
 on 039. On the same day the lab decided to keep the filter as an opt-in step,
 off by default.
 
+### P-12. A search run again keeps other picks
+
+**Kind:** silent · **Evidence:** measured
+
+**Where it shows:** two runs of one search share only their strongest picks.
+Their scores at the same rank differ by up to about 0.02, and so do their counts
+above pytom's one-false-positive height. Nothing warns.
+
+**How to confirm:** compare `rng_seed` in the two searches' pytom job files (the
+picks' `pytom_job_json_path`).
+
+**Cause:** with random-phase correction, pytom subtracts a noise map from the
+scores. That map is the same search with a phase-randomised template, and the
+randomisation takes a seed. pytom's command line draws a new seed for every run
+when none is given. pick-particles gave none before 29 December 2026. A lattice
+such as Gag's has many peaks of nearly equal score, and the noise map reorders
+them.
+
+**What to try:**
+1. Nothing, for new runs. Since 29 December 2026 pick-particles passes 321 and
+   records it, unless `[pick] rng_seed` (`--pytom-rng-seed`) gives another.
+2. To compare picks made before that, read their seeds first. Expect only the
+   strongest picks to agree. `scripts/null_decoys.py` and `scripts/repick.py`
+   take the earlier search's seed from its job file.
+
+**What not to do:** read a pick missing from a rerun as a false pick, or another
+seed as a better search.
+
+**Applies to:** pytom-match-pick 0.14.0 with random-phase correction: picks made
+before 29 December 2026, and searches run outside the pipeline without
+`--rng-seed`.
+
+**Source:** hiv5 in Munich, 28 December 2026. gag5-bin8's 3,600 picks per series
+(TS_01, TS_03, TS_43, TS_45) were compared with the first 3,600 that
+`scripts/pick_count_extract.py` took from gag-bin8-nomask's kept scores with
+gag5-bin8's mask. The two searches had voxel-identical templates and the same
+split, and pytom's mask only skips empty pieces. Only 12–34% of the picks
+recurred at the same voxel. On one search's scores, the same extraction repeated
+that search's own picks at the same voxel 96–98% of the time.
+
 ## Questions for reviewers
 
 Please answer in a line each; "don't know" is a useful answer.

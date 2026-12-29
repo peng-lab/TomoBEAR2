@@ -65,6 +65,7 @@ from tomobear.backends.motion import (
     motion_qc_and_register,
 )
 from tomobear.backends.picking import (
+    PYTOM_RNG_SEED,
     PytomMatchPickBackend,
     parse_volume_split,
     pick_and_register,
@@ -3421,13 +3422,15 @@ def pick_particles(
         typer.Option(help="Whiten the spectrum of both tomogram and template."),
     ] = False,
     pytom_rng_seed: Annotated[
-        int | None,
+        int,
         typer.Option(
             min=1,
             help="Seed for the random-phase noise map, so two runs differ only by "
-            "what you changed.",
+            f"what you changed. Default {PYTOM_RNG_SEED}, pytom's own in its Python API; "
+            "pytom's command line would draw a new one each run, and a search run "
+            "again would then keep only its strongest picks.",
         ),
-    ] = None,
+    ] = PYTOM_RNG_SEED,
     pytom_search_z: Annotated[
         str | None,
         typer.Option(
@@ -3639,8 +3642,8 @@ def pick_particles(
         parameters["pytom_min_separation"] = pytom_min_separation
     if pytom_non_spherical_mask is not None:
         parameters["pytom_non_spherical_mask"] = pytom_non_spherical_mask
-    if pytom_rng_seed is not None:
-        parameters["pytom_rng_seed"] = pytom_rng_seed
+    # Always recorded, so a search's picks can be made again from the registry.
+    parameters["pytom_rng_seed"] = pytom_rng_seed
     if pytom_search_z is not None:
         parameters["pytom_search_z"] = pytom_search_z
     if pytom_volume_split is not None:
