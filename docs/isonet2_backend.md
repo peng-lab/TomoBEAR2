@@ -409,7 +409,13 @@ bin4 tomogram beside its n2n volume:
   stretched to the median ± 3 robust standard deviations look as a tomogram
   should. compare_tomograms.py now draws every volume at its median ± 2.33
   standard deviations, read from the quartiles. On noise this is the 1-99
-  percentile scale.
+  percentile scale. Rerun on max with it (835db46), the n2n panels had their
+  median grey at 127 to 131 on all six series, as the panels before n2n do.
+  5 to 8% of the 2023 series' n2n pixels are black: ribosomes and other
+  dense objects, beyond the scale. The side views read as before: nothing
+  filled, and in P17 straight diagonals cross the whole side view from the
+  dense object at its top left. They are faint in the tomogram before n2n
+  too, so n2n did not make them; it took away the noise that hid them.
 
 ## Not done
 
