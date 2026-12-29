@@ -10,6 +10,8 @@
       "Bash(python scripts/show_mra.py *)",
       "Bash(python3 scripts/show_relion.py *)",
       "Bash(python scripts/show_relion.py *)",
+      "Bash(python3 scripts/show_map.py *)",
+      "Bash(python scripts/show_map.py *)",
       "Bash(python3 scripts/show_failure.py *)",
       "Bash(python scripts/show_failure.py *)",
       "Bash(python3 scripts/show_series.py *)",

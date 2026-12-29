@@ -1008,6 +1008,9 @@ def test_the_guard_lets_a_line_that_only_reads_run_without_asking(command, tmp_p
         "python3 -c \"import pathlib; pathlib.Path('x').write_text('a')\"",
         "python3 -c \"g = (x for x in []); print(g.gi_frame.f_globals)\"",
         "python3 -c \"import os; print(os.environ)\"",
+        "python3 -c \"import base64; base64.binascii.os.system('ls')\"",
+        "python3 -c \"import zlib, struct; open('x', 'wb').write(zlib.compress(b'a'))\"",
+        "python3 -c \"import gzip; gzip.open('x', 'w')\"",
         "python3 -c \"print('$X')\"",
         "python3 -c 'print(1' ",
         "python3 - <<EOF\nprint('$(rm -rf x)')\nEOF",
@@ -1024,6 +1027,10 @@ def test_the_guard_lets_a_line_that_only_reads_run_without_asking(command, tmp_p
         "cat <<'EOF' > notes.txt\nx\nEOF",
         "bash steps.sh",
         "bash -c 'rm x'",
+        "/bin/bash -c 'rm x'",
+        "/bin/bash -c \"python3 -c \\\"open('x', 'w')\\\"\"",
+        "/bin/bash steps.sh",
+        "/tmp/bash -c 'ls'",
         "./cat f",
         "ls | xargs rm",
         "git diff configs/lanes/ribo-mdc.toml",
@@ -2333,3 +2340,22 @@ def test_codex_runs_the_guard_before_its_commands_and_patches(codex, tmp_path, m
     # Codex 0.167.2, "approval request failed" in 0.175.0.
     assert "Blocked by assistant/guard.py" not in lane
     assert "rejected" in lane or "approval request failed" in lane
+
+
+def test_reading_a_map_with_struct_is_a_read_for_codex_too() -> None:
+    """On max, 29 December 2026: Codex asked three times to read one class average, in a
+    chat of the results page, because the guard did not know struct, zlib and base64."""
+
+    code = """import sys,struct,zlib,base64,json
+f=open(sys.argv[1],\\"rb\\"); h=f.read(1024); nx,ny,nz,mode=struct.unpack_from(\\"<4i\\",h)
+def chunk(tag,data):
+ return struct.pack(\\">I\\",len(data))+tag+data+struct.pack(\\">I\\",zlib.crc32(tag+data))
+png=bytes([137,80,78,71])+chunk(b\\"IEND\\",b\\"\\")
+print(json.dumps({\\"shape\\":[nx,ny,nz],\\"image\\":base64.b64encode(png).decode()}))"""
+    command = f"/bin/bash -c \"python3 -c '{code}' outputs/ribo-mdc/mra/a/ite_0005/average_1.mrc\""
+    for line in (command, "python3 scripts/show_map.py outputs/ribo-mdc/mra/a/ite_0005/x.mrc"):
+        call = {"hook_event_name": "PermissionRequest", "tool_name": "Bash", "cwd": str(ROOT),
+                "tool_input": {"command": line}}
+        done = subprocess.run([sys.executable, str(ASSISTANT / "guard.py")],
+                              input=json.dumps(call), capture_output=True, text=True, check=True)
+        assert json.loads(done.stdout)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}

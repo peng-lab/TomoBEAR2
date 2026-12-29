@@ -1173,3 +1173,14 @@ own): a refused sign-in comes as `codexErrorInfo: unauthorized` in the turn, or 
 after it started, so ↻ could not help before the server was restarted: the page now starts
 app-server again when `auth.json` has changed (its time and size; it is not read) and the last
 status or turn had no working sign-in.
+
+### 29 December 2026: Codex asked three times to draw one class average
+
+In the page's chat on max. Two causes in `assistant/guard.py`: inline Python could not
+import struct, zlib or base64, and a shell named by its path (`/bin/bash -c "..."`, as Codex
+shows a command) never counted as reading. Both are reads now, with what the shell is given
+still checked. `scripts/show_map.py <map.mrc>` draws a small map's sections into
+`outputs/map-previews`, and the instructions send the assistant there. With codex 0.175.0 and
+a stand-in model on the Mac: the command as Codex wrote it ran without a question (the old
+guard asked), and view_image brought the picture to the model. Not run on max, where Codex's
+sandbox does not start and view_image has not been tried.

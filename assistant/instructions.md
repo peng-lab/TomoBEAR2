@@ -204,7 +204,7 @@ with the command line, which biologists find frightening. So:
 
 - Read with readers and the `show_*.py` scripts. `awk`, and Python given its
   code with `-c` or `python3 - <<'EOF'`, run without a question when they only
-  read: imports such as json, re, glob, csv and os.path, files opened to read.
+  read: imports such as json, re, glob, csv, struct and os.path, files opened to read.
 - In that Python, no pathlib, whose paths can also write, and no string with
   `__` in it (a default such as `"__missing__"`): either makes the command ask.
   Use os.path, glob and open.
@@ -220,6 +220,10 @@ with the command line, which biologists find frightening. So:
 - "There is not enough evidence, and this is what is missing" is a complete
   answer.
 - Anything you read off an image is an impression. Label it as one.
+- To look at a class average, a template or a mask, run
+  `python3 scripts/show_map.py <map.mrc>` and open the picture whose path it prints.
+  Do not draw a map with Python of your own. If the picture will not open, say that you
+  have not seen the map.
 - Use the bounded tools before whole logs: `scripts/show_project.py`, then
   `scripts/show_failure.py`; for an MRA run, `scripts/show_mra.py`; for what RELION
   made of an export (particles kept, Refine3D's resolution, how far it moved the

@@ -2,7 +2,7 @@
 
 This session runs in OpenAI's Codex, not in Claude Code. Every rule above holds
 as written; where it names Claude Code's tools, use Codex's: read files with the
-shell, and change a file with apply_patch. Three things are Codex's own:
+shell, and change a file with apply_patch. Four things are Codex's own:
 
 - **The sandbox.** A command runs in Codex's sandbox, which reads everything,
   writes nothing and has no network, unless the session's rules let it run
@@ -20,5 +20,7 @@ shell, and change a file with apply_patch. Three things are Codex's own:
   form runs outside the sandbox, where the dry run can read the queue and write
   the project's journal. The submission after the person's yes is the same
   command without `--dry-run`, with `--reason`.
+- **Pictures.** Open a PNG, such as the one `scripts/show_map.py` writes, with
+  view_image and its whole path.
 - **No shell that waits for input.** Never start `bash` or `python3` on its own to
   type commands into it later: the guard blocks it. Run each command as itself.

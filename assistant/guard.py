@@ -131,6 +131,9 @@ WRAPPERS = {
     "builtin", "stdbuf", "setsid", "watch", "eval",
 }
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# The system's shells by their path, as Codex wraps a command (/bin/bash -c "...").
+# What they are given is read like any other line.
+SHELL_PATHS = {folder + shell for folder in ("/bin/", "/usr/bin/") for shell in SHELLS}
 # RELION's programs and how they are started: never by the assistant.
 RELION_PREFIX = "relion_"
 MPI_LAUNCHERS = {"mpirun", "mpiexec"}
@@ -926,7 +929,7 @@ LOADER_PREFIXES = ("LD_", "DYLD_")
 READ_SCRIPTS = {
     "show_project.py", "show_failure.py", "show_series.py", "show_folder.py",
     "show_tilts.py", "show_imports.py", "show_empiar.py", "show_emdb.py", "show_setup.py",
-    "show_mra.py", "show_relion.py", "search_library.py", "run_series.py",
+    "show_mra.py", "show_relion.py", "show_map.py", "search_library.py", "run_series.py",
 }
 PYTHON_NAME = re.compile(r"^python(\d+(\.\d+)?)?$")
 # Words before a command that run it and change nothing themselves.
@@ -1101,6 +1104,8 @@ def arguments(words):
 
 def command_reads(name, rest, here, depth, own, stdin_code=None, answered=None):
     """Whether a command with these arguments only reads."""
+    if name in SHELL_PATHS:
+        name = os.path.basename(name)
     if "/" in name or name == SUBSTITUTED:
         return False
     if name == STDIN_PYTHON:
@@ -1322,7 +1327,7 @@ PYTHON_MODULES = {
     "json", "re", "math", "glob", "fnmatch", "collections", "statistics", "csv",
     "itertools", "functools", "datetime", "tomllib", "tomli", "textwrap", "pprint",
     "decimal", "fractions", "difflib", "heapq", "bisect", "copy", "os", "os.path",
-    "posixpath", "sys",
+    "posixpath", "sys", "struct", "zlib", "base64", "array",
 }
 PYTHON_LIMITED = {
     "os": {
