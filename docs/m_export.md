@@ -16,8 +16,12 @@ bash <RELION export>/m/<job>/m_commands.sh refine
 warpylib, which reimplements Warp's tilt series model (below). WarpTools, MTools and
 MCore are not installed where this was written, so no line of `m_commands.sh` has run
 with the real programs: their names and options are from Warp's source (commit 8fb08e9),
-and the script has been run with stand-ins only. No RELION refinement of real data has
-gone through the export yet.
+and the script has been run with stand-ins only. On real RELION results the export has
+been tried with `--dry-run`: RyR1 and ribo-mdc at bin 8 on max, and three refinements of
+RELION's own HIV tutorial project (EMPIAR-10164) in Munich. The tutorial's
+`Refine3D/bin1`, 3.99 A with its mask, before CtfRefine and Polish, is the first to go to
+M: its x tilt is 0 in every view and it has no particle trajectories, so nothing but the
+per-tilt scale factors is left behind, and `MCore --iter 0` should come out near 4 A.
 
 ## Where the numbers come from
 
@@ -130,6 +134,11 @@ M works on the motion-corrected tilt images, so it cannot refine the frames' ali
 
 - The first run with the real programs, and whether `MCore --iter 0` gives RELION's
   resolution from RELION's poses. That is the check that covers everything at once.
+- **After Polish** RELION's x tilt differs from view to view and Warp's cannot. In the
+  tutorial's last cycle that is up to 70 A at the corners of TS_54's 4000 x 4000 x 2000
+  volume, 4 to 17 A in the other four series; less for particles near the centre, and not
+  measured at their positions. The export says it and goes on. M's volume warp grid could
+  carry it; not built. Until then give M a refinement from before Polish.
 - The defocus hand on our data, from `ts_defocus_hand`.
 - The astigmatism angle: RELION and M use it alike (above), but the turn from the aligned
   stack, where CTFFIND fits, to the raw images is still not measured

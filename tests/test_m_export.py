@@ -91,6 +91,7 @@ def _relion(root, *, hand=-1, sizes=((60, 50, 40), (60, 50, 31)), image=(24, 21)
     (job / "run_optimisation_set.star").write_text(
         "\ndata_\n\n_rlnTomoParticlesFile Refine3D/job002/run_data.star\n"
         "_rlnTomoTomogramsFile tomograms.star\n"
+        '_rlnTomoTrajectoriesFile ""\n'
     )
     volume = np.random.default_rng(1).normal(size=(16, 16, 16))
     _map(job / "run_half1_class001_unfil.mrc", volume, PIXEL)
@@ -220,7 +221,8 @@ def test_a_dry_run_writes_nothing_and_a_second_export_is_refused(tmp_path, capsy
     root = _relion(tmp_path / "relion")
     script = _script()
     assert script.main([str(root), "--dry-run"]) == 0
-    assert "2 particles (1 + 1) in 2 series" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "2 particles (1 + 1) in 2 series" in said and "trajectories" not in said
     assert not (root / "m").exists()
     assert script.main([str(root)]) == 0
     assert script.main([str(root)]) == 2
@@ -270,8 +272,13 @@ def test_what_is_not_carried_over_is_said(tmp_path, capsys):
     row = lines[first].split()
     row[6] = "-1.0"  # the first view's x tilt, the others' stays -2
     table.write_text("\n".join([*lines[:first], " ".join(row), *lines[first + 1 :], ""]))
-    assert _script().main([str(root), "--dry-run"]) == 0
+    _replace(root / JOB / "run_optimisation_set.star", '""', "Polish/job070/motion.star")
+    (root / "reference" / "mask.mrc").rename(root / "own_mask.mrc")
+    given = [str(root), "--dry-run", "--refine", str(JOB), "--mask", "own_mask.mrc"]
+    assert _script().main(given) == 0
     said = capsys.readouterr().out
+    assert "RELION's particle trajectories (Polish) are not carried over" in said
+    assert "mask own_mask.mrc" in said
     assert "rlnBeamTiltX are not carried over" in said and "rlnMagMat00" not in said
     assert "A: RELION has an x tilt per view" in said and "B: RELION has" not in said
 

@@ -119,10 +119,11 @@ def refine_source(args: argparse.Namespace, root: Path) -> Source:
     if not symmetry:
         raise CannotExport(f"{name} states no symmetry: give --symmetry")
     begun = export_relion.round_of(root, name)
-    mask = args.mask or root / (begun["mask"] if begun else "reference/mask.mrc")
+    mask = _under(root, args.mask or Path(begun["mask"] if begun else "reference/mask.mrc"))
     return Source(
         root=root, label=name, optimisation_set=job / "run_optimisation_set.star",
-        halves=(args.half1 or job / HALVES[0], args.half2 or job / HALVES[1]),
+        halves=(_under(root, args.half1 or job / HALVES[0]),
+                _under(root, args.half2 or job / HALVES[1])),
         mask=mask, diameter=diameter, symmetry=symmetry,
     )  # fmt: skip
 
@@ -227,7 +228,7 @@ def make_plan(args: argparse.Namespace) -> Plan:
         raise CannotExport("all particles are of one half: M needs RELION's two")
     if source.diameter > shape[0] * map_pixel:
         notes.append(f"the diameter {source.diameter:g} A is wider than the maps' box")
-    if values.get("rlnTomoTrajectoriesFile"):
+    if values.get("rlnTomoTrajectoriesFile", "").strip("\"'"):  # RELION writes "" for none
         notes.append(
             "RELION's particle trajectories (Polish) are not carried over: M starts from the "
             "particles at rest and refines image and volume warps of its own"
