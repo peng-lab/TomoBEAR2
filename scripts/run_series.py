@@ -257,6 +257,9 @@ RUN_ON_REAL_DATA = frozenset({
     # gag-bin8-nomask.toml in gag5-bin8's tomograms, Munich, job 45396812, 23-24
     # December 2026: prepare-template to extract-particles on TS_01, TS_03, TS_43, TS_45
     ("tomograms of another lane", "", ""),
+    # ryr1-tutorial-161-missalign.toml on RyR1 161, max, jobs 4252736-4252738, 28
+    # December 2026: fine-align-tilt-series to extract-particles
+    ("frames", "miss-alignment", "membranes"),
 })
 
 # Every key a lane config may set, by section. Keys are read by name, so a

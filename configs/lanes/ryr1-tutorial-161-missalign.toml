@@ -2,7 +2,10 @@
 # alignment (docs/tutorials/ryr1/ryr1-tutorial-161-aretomo.toml) refined by
 # miss-alignment (warpem) with its pretrained models, in their global modes only,
 # to read with scripts/bead_residual.py whether it moves AreTomo2 towards the
-# beads. Not a tutorial step.
+# beads. Not a tutorial step. It did on max (28 December 2026): the mean bead
+# residual went from AreTomo2's 0.504 nm to 0.435 nm, nearly all of it by moving
+# the tilt axis, which AreTomo2 had left 3.37 nm off where the beads put it, to
+# 0.86 nm.
 #
 # What it shares and what it does not:
 #   shared   motion correction and the coarse alignment of 161, as every branch.
@@ -72,7 +75,8 @@ time = "2:00:00"
 sbatch = ["--partition=normal", "--cpus-per-task=8", "--mem=32G"]
 
 # miss-alignment aligns on every GPU it sees; submit_lanes refuses its stage
-# without one. Its run time on these data is not known.
+# without one. On 161 it took 18 minutes on an A40 (job 4252736), about 3 of
+# them the export.
 [[run.stage]]
 name = "align-missalign"
 from = "fine-align-tilt-series"

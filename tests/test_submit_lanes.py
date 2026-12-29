@@ -1099,6 +1099,7 @@ def test_the_combinations_that_have_run_are_the_ones_pipeline_map_lists():
     ("gag-bin8-nomask", ("tomograms of another lane", "", "")),
     ("ribo-bin8", ("stack", "patches", "no membranes")),
     ("ryr1-bin8", ("frames", "beads", "membranes")),
+    ("ryr1-tutorial-161-missalign", ("frames", "miss-alignment", "membranes")),
 ])
 def test_each_tracked_lane_is_read_as_its_combination(name, combination):
     cfg = tomllib.loads((ROOT / "configs" / "lanes" / f"{name}.toml").read_text())

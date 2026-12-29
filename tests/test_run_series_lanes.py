@@ -809,7 +809,6 @@ def test_a_miss_alignment_lane_refines_another_lanes_alignment_under_its_own_lab
     # December 2026).
     combination = run_series.lane_combination(config)
     assert run_series.combination_text(combination) == "frames + miss-alignment + membranes"
-    assert combination not in run_series.RUN_ON_REAL_DATA
 
 
 @pytest.mark.parametrize(

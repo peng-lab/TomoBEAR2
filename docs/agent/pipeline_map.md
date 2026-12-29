@@ -164,6 +164,15 @@ data:
 run by hand on the Mac (EMPIAR-10164 TS_01 and its Gag picks), and
 `import-particles` only on synthetic particles.
 
+Of the alignments a branch lane (`[lane] alignment_variant`) can bring in
+beside the beads and patches, miss-alignment's has run on real data:
+
+- **frames + miss-alignment + membranes:** `ryr1-tutorial-161-missalign.toml`
+  on RyR1 series 161, on max on 28 December 2026 (jobs 4252736 to 4252738),
+  from `fine-align-tilt-series` to `extract-particles`. miss-alignment's
+  pretrained global iterations refined the AreTomo2 branch's alignment in
+  18 minutes on an A40. Its tomogram and picks have not been looked at.
+
 `scripts/submit_lanes.py` warns a lane of any combination not listed here that
 it is the first, in its dry run and when it submits. The list is
 `RUN_ON_REAL_DATA` in `scripts/run_series.py`, and a test holds this one to it.
