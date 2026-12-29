@@ -13,9 +13,12 @@ import zarr
 from tomobear.backends.isonet2 import (
     INPUT_COLUMN,
     STAR_COLUMNS,
+    MaskSettings,
     RefineSettings,
     StarTomogram,
     from_isonet2_orientation,
+    make_mask_command,
+    mask_file,
     model_file,
     predict_command,
     read_tilt_angles,
@@ -354,3 +357,52 @@ def _read_star(path: Path) -> list[dict[str, str]]:
 
 def _option(command: list[str], name: str) -> str:
     return command[command.index(name) + 1]
+
+
+def test_make_mask_is_told_every_setting_and_its_own_star(tmp_path: Path) -> None:
+    """IsoNet2's own defaults never decide: every make_mask option is passed."""
+
+    command = make_mask_command(
+        tmp_path / "isonet.py",
+        tmp_path / "masks.star",
+        tmp_path / "masks",
+        MaskSettings(density_percentage=40.0, std_percentage=80.0, patch_size=6, z_crop=0.1),
+    )
+
+    assert command == [
+        str(tmp_path / "isonet.py"),
+        "make_mask",
+        str(tmp_path / "masks.star"),
+        "--output_dir",
+        str(tmp_path / "masks"),
+        "--input_column",
+        "rlnTomoName",
+        "--patch_size",
+        "6",
+        "--density_percentage",
+        "40",
+        "--std_percentage",
+        "80",
+        "--z_crop",
+        "0.1",
+    ]
+    assert mask_file(tmp_path / "masks", tmp_path / "in" / "TS_01.mrc") == (
+        tmp_path / "masks" / "TS_01_mask.mrc"
+    )
+    assert MaskSettings() == MaskSettings(50.0, 50.0, 4, 0.2)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"density_percentage": 0.0}, "density_percentage must be above 0"),
+        ({"std_percentage": 100.5}, "std_percentage must be above 0 and at most 100"),
+        ({"patch_size": 0}, "patch_size must be at least 1"),
+        ({"z_crop": 1.0}, "z_crop must be at least 0 and below 1"),
+        ({"z_crop": -0.1}, "z_crop must be at least 0"),
+    ],
+)
+def test_mask_settings_out_of_range_are_refused(options: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        MaskSettings(**options)
+    MaskSettings(density_percentage=100.0, std_percentage=100.0, patch_size=1, z_crop=0.0)

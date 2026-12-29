@@ -20,6 +20,11 @@ Whether the input was phase flipped is not a setting: it is what reconstruction
 recorded on the tomogram (`ctf_corrected`), handed to IsoNet2 as isCTFflipped at
 training and again at prediction, which must agree.
 
+A mask (the paper's second refine) is made from a tomogram an earlier network
+restored from the same tomogram (`RestorationInput.mask_source`), by IsoNet2's
+own make_mask, in the orientation IsoNet2 is given the halves in. refine then
+draws its subtomogram centres inside it. The masks stay with the model.
+
 `mirror_wedge` trains a control: IsoNet2 is given the mirror of each tilt range
 (isonet2.given_tilt_range), at training and, through the model, at prediction.
 The artifacts keep the tomogram's own range in tilt_min_deg and tilt_max_deg
@@ -34,7 +39,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -46,11 +51,14 @@ from tomobear.artifacts import ArtifactRegistry
 from tomobear.backends.alignment import CommandRunner, run_command
 from tomobear.backends.command_log import write_command_log
 from tomobear.backends.isonet2 import (
+    MaskSettings,
     RefineSettings,
     StarTomogram,
     ZeroTiltDefocus,
     from_isonet2_orientation,
     given_tilt_range,
+    make_mask_command,
+    mask_file,
     model_file,
     predict_command,
     refine_command,
@@ -99,6 +107,8 @@ class RestorationInput:
     ctf_corrected: bool
     halves: tuple[Artifact, Artifact] | None = None
     """The even and odd half tomograms of `tomogram`, for isonet2-n2n."""
+    mask_source: Artifact | None = None
+    """A tomogram an earlier network restored from `tomogram`, to make the mask from."""
 
 
 class IsoNet2Trainer:
@@ -118,6 +128,7 @@ class IsoNet2Trainer:
         settings: RefineSettings,
         subtomos_per_tomogram: int,
         mirror_wedge: bool = False,
+        mask_settings: MaskSettings | None = None,
     ) -> Artifact:
         if not inputs:
             raise ValueError("training needs at least one tomogram")
@@ -151,6 +162,18 @@ class IsoNet2Trainer:
             item.tilt_series_id: _validate_input_tomogram(item.tomogram, item.tilt_series_id)
             for item in inputs
         }
+        masked = [item.tilt_series_id for item in inputs if item.mask_source is not None]
+        if masked and len(masked) != len(inputs):
+            raise ValueError(
+                f"a mask for {', '.join(masked)} and not for the others: IsoNet2 would draw "
+                "subtomograms from the whole of those"
+            )
+        if masked:
+            for item in inputs:
+                _check_mask_source(item, shapes[item.tilt_series_id])
+            mask_settings = mask_settings or MaskSettings()
+        elif mask_settings is not None:
+            raise ValueError("mask settings, but no restored tomogram to make the masks from")
 
         overwrite = _bool_parameter(context, "overwrite", default=False)
         executable = _resolve_isonet2_executable(context)
@@ -199,6 +222,19 @@ class IsoNet2Trainer:
                         "half_tomogram_ids": [half.id for half in item.halves or () if n2n],
                     }
                 )
+            if mask_settings is not None:
+                rows = self._make_masks(
+                    inputs,
+                    rows,
+                    summary_rows,
+                    work,
+                    executable=executable,
+                    settings=mask_settings,
+                    pixel=pixel,
+                    shapes=shapes,
+                    cube_size=settings.cube_size,
+                    kept=models_dir / f"{model_name}.failed",
+                )
             # The STAR names the tomograms by absolute path, so it is written
             # for where they will be, after the move below.
             final_rows = [_relocated(row, work, run_dir) for row in rows]
@@ -213,10 +249,7 @@ class IsoNet2Trainer:
             result = self._command_runner(command, cwd=work, env=dict(os.environ))
             write_command_log(log, (command, result))
             if result.returncode != 0:
-                kept = models_dir / f"{model_name}.failed"
-                if kept.exists():
-                    _remove_path(kept)
-                shutil.copytree(work, kept, ignore=shutil.ignore_patterns("tomograms"))
+                kept = _keep_failed_run(work, models_dir / f"{model_name}.failed")
                 raise RuntimeError(
                     f"IsoNet2 refine failed with exit code {result.returncode}; see "
                     f"{kept / 'refine.log'}"
@@ -235,6 +268,7 @@ class IsoNet2Trainer:
                         "wedge_mirrored": mirror_wedge,
                         "subtomos_per_tomogram": subtomos_per_tomogram,
                         "pixel_size_angstrom": pixel,
+                        "mask_settings": None if mask_settings is None else mask_settings.__dict__,
                         "tomograms": summary_rows,
                     },
                     indent=2,
@@ -249,12 +283,14 @@ class IsoNet2Trainer:
             work.mkdir()
 
         network_path = run_dir / network.relative_to(work)
+        mask_sources = [item.mask_source for item in inputs if item.mask_source is not None]
         return Artifact(
             id=f"isonet2_model:{model_name}",
             kind=ArtifactKind.RESTORATION_MODEL,
             path=network_path,
             parent_ids=[item.tomogram.id for item in inputs]
-            + [half.id for item in inputs for half in (item.halves or ()) if n2n],
+            + [half.id for item in inputs for half in (item.halves or ()) if n2n]
+            + [source.id for source in mask_sources],
             pixel_spacing_angstrom=pixel,
             parameters={
                 "backend": self.name,
@@ -276,6 +312,13 @@ class IsoNet2Trainer:
                 "half_tomogram_ids": [
                     half.id for item in inputs for half in (item.halves or ()) if n2n
                 ],
+                "mask_source_ids": [source.id for source in mask_sources],
+                "mask_settings": None if mask_settings is None else mask_settings.__dict__,
+                "mask_fractions": {
+                    str(row["tilt_series_id"]): row["mask_fraction"]
+                    for row in summary_rows
+                    if "mask_fraction" in row
+                },
                 "orientation": ORIENTATION_NOTE,
                 "star_path": str(run_dir / "tomograms.star"),
                 "summary_path": str(run_dir / "training.json"),
@@ -287,6 +330,69 @@ class IsoNet2Trainer:
             can_recompute=True,
             size_bytes=_path_size_bytes(run_dir),
         )
+
+    def _make_masks(
+        self,
+        inputs: Sequence[RestorationInput],
+        rows: list[StarTomogram],
+        summary_rows: list[dict[str, Any]],
+        work: Path,
+        *,
+        executable: Path,
+        settings: MaskSettings,
+        pixel: float,
+        shapes: dict[str, tuple[int, int, int]],
+        cube_size: int,
+        kept: Path,
+    ) -> list[StarTomogram]:
+        """Run make_mask on the restored tomograms; return the rows that name the masks.
+
+        Each restored tomogram is written as IsoNet2 is given its halves
+        (reversed in z), so the mask lies in their frame. make_mask writes its
+        paths back into the STAR it reads: it gets a STAR of its own. The
+        restored copies go once the masks are read; the masks stay.
+        """
+
+        volumes_dir = work / "mask_input"
+        masks_dir = work / "masks"
+        volumes_dir.mkdir()
+        volumes: list[Path] = []
+        for item in inputs:
+            assert item.mask_source is not None
+            volume = volumes_dir / f"{item.tilt_series_id}.mrc"
+            _write_isonet2_input(item.mask_source.path, volume, voxel_spacing_angstrom=pixel)
+            volumes.append(volume)
+        star = volumes_dir / "masks.star"
+        write_tomograms_star(
+            [
+                replace(row, full=volume, half1=None, half2=None)
+                for row, volume in zip(rows, volumes, strict=True)
+            ],
+            star,
+        )
+        command = make_mask_command(executable, star, masks_dir, settings)
+        result = self._command_runner(command, cwd=work, env=dict(os.environ))
+        write_command_log(work / "make_mask.log", (command, result))
+        if result.returncode != 0:
+            failed = _keep_failed_run(work, kept)
+            raise RuntimeError(
+                f"IsoNet2 make_mask failed with exit code {result.returncode}; see "
+                f"{failed / 'make_mask.log'}"
+            )
+        masked: list[StarTomogram] = []
+        for item, row, summary, volume in zip(inputs, rows, summary_rows, volumes, strict=True):
+            mask = mask_file(masks_dir, volume)
+            try:
+                fraction = _mask_fraction(mask, shapes[item.tilt_series_id], cube_size)
+            except (FileNotFoundError, ValueError) as exc:
+                failed = _keep_failed_run(work, kept)
+                raise RuntimeError(f"{item.tilt_series_id}: {exc}; see {failed}") from exc
+            assert item.mask_source is not None
+            summary["mask_source_id"] = item.mask_source.id
+            summary["mask_fraction"] = fraction
+            masked.append(replace(row, mask=mask))
+        _remove_path(volumes_dir)
+        return masked
 
 
 def train_and_register(
@@ -300,6 +406,7 @@ def train_and_register(
     subtomos_per_tomogram: int,
     mirror_wedge: bool = False,
     replace_existing: bool = False,
+    mask_settings: MaskSettings | None = None,
 ) -> Artifact:
     model = trainer.train(
         inputs,
@@ -308,6 +415,7 @@ def train_and_register(
         settings=settings,
         subtomos_per_tomogram=subtomos_per_tomogram,
         mirror_wedge=mirror_wedge,
+        mask_settings=mask_settings,
     )
     registry.add(model, replace=replace_existing)
     return model
@@ -619,6 +727,58 @@ def _write_inputs(
         _write_isonet2_input(half.path, path, voxel_spacing_angstrom=pixel)
         paths.append(path)
     return None, paths[0], paths[1]
+
+
+def _check_mask_source(item: RestorationInput, shape: tuple[int, int, int]) -> None:
+    """The mask is made from a tomogram restored from this very tomogram, in its frame."""
+
+    source = item.mask_source
+    assert source is not None
+    if source.kind is not ArtifactKind.DENOISED_TOMOGRAM:
+        raise ValueError(f"{source.id} is a {source.kind.value}, not a restored tomogram")
+    origin = source.parameters.get("input_tomogram_id")
+    if origin != item.tomogram.id:
+        raise ValueError(
+            f"{source.id} was restored from {origin}, not from {item.tomogram.id}: "
+            "a mask made from it would not lie in this tomogram's frame"
+        )
+    if not source.path.is_dir():
+        raise FileNotFoundError(f"restored tomogram Zarr not found: {source.path}")
+    found = tuple(int(size) for size in cast(Any, zarr.open(source.path, mode="r")).shape)
+    if found != shape:
+        raise ValueError(f"{source.id} has shape {found}, its tomogram {shape}")
+
+
+def _mask_fraction(mask: Path, shape: tuple[int, int, int], cube_size: int) -> float:
+    """The share of the volume a mask keeps; refused where refine could draw nothing.
+
+    refine draws subtomogram centres from the mask's nonzero voxels at least
+    cube_size // 2 from every face (IsoNet/models/data_sequence.py).
+    """
+
+    if not mask.is_file():
+        raise FileNotFoundError(f"make_mask wrote no {mask.name}")
+    with mrcfile.open(mask, permissive=True) as mrc:
+        data = np.asarray(mrc.data)
+    if data.shape != shape:
+        raise ValueError(f"the mask has shape {data.shape}, the tomogram {shape}")
+    border = cube_size // 2
+    inner = data[border : -border or None, border : -border or None, border : -border or None]
+    if not np.any(inner):
+        raise ValueError(
+            f"the mask keeps no voxel {border} voxels or more from the edges, where refine "
+            "draws its subtomograms"
+        )
+    return float(np.count_nonzero(data)) / data.size
+
+
+def _keep_failed_run(work: Path, kept: Path) -> Path:
+    """Keep a failed training's logs and STARs beside the models, without its volumes."""
+
+    if kept.exists():
+        _remove_path(kept)
+    shutil.copytree(work, kept, ignore=shutil.ignore_patterns("tomograms", "mask_input"))
+    return kept
 
 
 def _check_halves(item: RestorationInput) -> None:

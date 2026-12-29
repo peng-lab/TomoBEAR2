@@ -114,6 +114,10 @@ tomobear restore-tomogram \
   --manifest outputs/chlamy/manifests/A.json \
   --registry outputs/chlamy/artifacts.json --out outputs/chlamy \
   --variant bin4 --isonet2-gpu-id 0
+
+# The paper's second refine: masks from what the first network restored.
+tomobear train-restoration ... --method isonet2-n2n --name second \
+  --mw-weight 200 --cube-size 128 --epochs 100 --mask-from first
 ```
 
 - **Training rounds.** IsoNet2 trains in rounds of `--save-interval` epochs,
@@ -147,12 +151,64 @@ tomobear restore-tomogram \
 2. **A tilt split in reconstruction.** Even and odd views give two half
    tomograms. Built: `reconstruct-halves`.
 3. **The paper's recipe on EMPIAR-11830, in `isonet2-n2n` on the halves.** This
-   is the control against the paper. The recipe is mw_weight 20, cube 96, 1500
-   subtomograms, then a mask, then mw_weight 200, cube 128, 100 epochs. The
-   paper names neither its 15 tomograms nor whether they were halves;
-   mw_weight acts only in `isonet2-n2n`.
+   is the control against the paper. Its Methods ("Processing of FIB-milling
+   cellular cryoET dataset EMPIAR-11830", read 2026-12-29):
+   - 15 tomograms with mitochondria, binned by 4 to 7.84 Å, reconstructed by
+     weighted back-projection from the deposited alignment and defocus;
+   - a first refine at mw_weight 20, cube 96, B-factor 0, on 1500
+     subtomograms, 100 per tomogram; its epochs are not given;
+   - that network applied to all 15;
+   - masks with IsoNet2's defaults: std 50%, density 50%, z_crop 0.2;
+   - a final refine with those masks at mw_weight 200, cube 128, B-factor 0,
+     on 1500 subtomograms for 100 epochs.
+
+   The paper names neither its 15 tomograms nor whether they were halves,
+   nor what the masks were made from, nor whether the final refine started
+   from the first network. mw_weight acts only in `isonet2-n2n`.
 
 The full-tomogram mode stays as the permanent path for data without halves.
+
+## Masks for the second refine (`--mask-from`)
+
+`train-restoration --mask-from <model>` makes a mask for each tomogram from the
+tomogram that model restored from it, and refine draws its subtomograms inside
+the masks. The first network's own weights are not carried over. IsoNet2's
+`pretrained_model` would also bring back that network's cube size (96, where
+the second refine takes 128), and the paper does not say it continued one.
+
+**What IsoNet2 2.0.0-beta does with a mask.** The tag's code was read on
+2026-12-29.
+
+- `make_mask` bins the volume by 2 and smooths it. It keeps about
+  density_percentage % of the voxels with the highest local maximum of the
+  negated volume, so dense and dark voxels. It keeps about std_percentage % of
+  those with the highest local standard deviation. It multiplies the two and
+  leaves out z_crop / 2 of the depth at the top and at the bottom.
+- `refine` reads the mask from `rlnMaskName` and only draws subtomogram
+  centres from it, at least cube_size / 2 from every face. The loss does not
+  see the mask.
+- `make_mask` writes its paths back into the STAR it read, so it is given a
+  STAR of its own.
+
+**What the pipeline does.**
+
+- **The restored tomogram.** It has to be one the model restored from this
+  very tomogram, `input_tomogram_id`, so it lies in the same frame. It is
+  written as IsoNet2 is given the halves, reversed in z, so the mask lies in
+  their frame.
+- **Settings.** All four make_mask options are passed. The defaults are the
+  paper's for EMPIAR-11830: density 50, std 50, z_crop 0.2, and IsoNet2's
+  patch size 4. The paper's HIV run and IsoNet2's README take std 80
+  (`--mask-std-percentage`).
+- **What is kept.** The masks stay in `restoration_models/<name>/masks/`. The
+  restored copies are removed once the masks are read. `training.json` and the
+  model record each mask's source and the share of the volume it keeps. The
+  restored tomograms are the model's parents.
+- **What is refused.** A mask for some series and not others; a restored
+  tomogram of another tomogram; a mask of another shape; and a mask with no
+  voxel cube_size / 2 or more from the faces, where refine could draw nothing.
+
+Not run on real data yet.
 
 ## Float16 training and the cube size
 
@@ -395,7 +451,7 @@ bin4 tomogram beside its n2n volume:
 - **Side views.** The elongation and the streaks along the highest tilts are
   now visible, not filled: X-shaped streaks in P17/2022, a long diagonal in
   P17, hatching in P6. This is the paper's first stage only (mw_weight 20).
-  Its second stage, with a mask and mw_weight 200, needs make_mask.
+  Its second stage, with a mask and mw_weight 200, is `--mask-from` (above).
 - **The light grey look was the grey scale.** Four pages (P6, P8, P17, P35)
   drew the n2n volume in light grey. In the PDF's own pixels, the median grey
   was 179 to 206 of 255 against 125 to 135 before n2n, and the quartiles
@@ -422,5 +478,3 @@ bin4 tomogram beside its n2n volume:
 - Extraction and averaging should refuse a `denoised_tomogram`, since a
   wedge-filled volume must not be wedge-compensated. They do not refuse it yet;
   today they take a denoised volume only when it is passed explicitly.
-- Masks (`make_mask`) are not wired yet, so the paper's second refine (mask,
-  mw_weight 200, cube 128) cannot be run as published.

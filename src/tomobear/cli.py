@@ -4,7 +4,7 @@ import json
 import math
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -57,7 +57,12 @@ from tomobear.backends.fine_alignment import (
     ImodTiltalignBackend,
     fine_align_and_register,
 )
-from tomobear.backends.isonet2 import RefineSettings, read_tilt_angles, zero_tilt_defocus
+from tomobear.backends.isonet2 import (
+    MaskSettings,
+    RefineSettings,
+    read_tilt_angles,
+    zero_tilt_defocus,
+)
 from tomobear.backends.motion import (
     AverageMotionCorrectionBackend,
     MotionCor3MotionCorrectionBackend,
@@ -2786,13 +2791,39 @@ def train_restoration(
             "true range (scripts/isonet2_wedge_fill.py --against)."
         ),
     ] = False,
+    mask_from: Annotated[
+        str | None,
+        typer.Option(
+            help="A model (name or isonet2_model:<name>) that restored these very "
+            "tomograms: IsoNet2's make_mask makes a mask of each from its restored "
+            "tomogram, and refine draws its subtomograms inside it (the paper's "
+            "second refine)."
+        ),
+    ] = None,
+    mask_density_percentage: Annotated[
+        float | None,
+        typer.Option(help="make_mask --density_percentage; default 50, as in the paper."),
+    ] = None,
+    mask_std_percentage: Annotated[
+        float | None,
+        typer.Option(help="make_mask --std_percentage; default 50, as in the paper."),
+    ] = None,
+    mask_patch_size: Annotated[
+        int | None,
+        typer.Option(help="make_mask --patch_size; default 4, IsoNet2's."),
+    ] = None,
+    mask_z_crop: Annotated[
+        float | None,
+        typer.Option(help="make_mask --z_crop; default 0.2, as in the paper."),
+    ] = None,
 ) -> None:
     """Train an IsoNet2 network on the tomograms of the given series.
 
     Method isonet2 trains on the full tomograms, isonet2-n2n on the even and odd
     halves of each (reconstruct-halves first). Whether the tomograms were phase
     flipped is read from their lineage and given to IsoNet2 as isCTFflipped;
-    every tomogram must agree.
+    every tomogram must agree. With --mask-from, each tomogram's subtomograms
+    are drawn inside a mask made from the tomogram that model restored from it.
     """
 
     if method not in {"isonet2", "isonet2-n2n"}:
@@ -2811,6 +2842,35 @@ def train_restoration(
         )
         for item in manifests
     ]
+    mask_options = (mask_density_percentage, mask_std_percentage, mask_patch_size, mask_z_crop)
+    mask_settings: MaskSettings | None = None
+    mask_model_id = ""
+    if mask_from is not None:
+        paper = MaskSettings()
+        try:
+            mask_settings = MaskSettings(
+                density_percentage=paper.density_percentage
+                if mask_density_percentage is None
+                else mask_density_percentage,
+                std_percentage=paper.std_percentage
+                if mask_std_percentage is None
+                else mask_std_percentage,
+                patch_size=paper.patch_size if mask_patch_size is None else mask_patch_size,
+                z_crop=paper.z_crop if mask_z_crop is None else mask_z_crop,
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        mask_model_id = f"isonet2_model:{mask_from.removeprefix('isonet2_model:')}"
+        inputs = [
+            replace(item, mask_source=_mask_source(artifact_registry, item.tomogram, mask_model_id))
+            for item in inputs
+        ]
+    elif any(option is not None for option in mask_options):
+        raise typer.BadParameter(
+            "the mask options need --mask-from, the model whose restored tomograms the "
+            "masks are made from",
+            param_hint="mask-from",
+        )
     flipped = {item.ctf_corrected for item in inputs}
     if len(flipped) != 1:
         raise typer.BadParameter(
@@ -2848,9 +2908,20 @@ def train_restoration(
         subtomos_per_tomogram=subtomos_per_tomogram or max(1, 3000 // len(inputs)),
         mirror_wedge=mirror_wedge,
         replace_existing=overwrite,
+        mask_settings=mask_settings,
     )
     artifact_registry.commit(registry)
     typer.echo(f"trained {model.id} on {', '.join(model.tilt_series_ids)}")
+    if mask_settings is not None:
+        typer.echo(
+            f"masks from the tomograms {mask_model_id} restored (density "
+            f"{mask_settings.density_percentage:g}%, std "
+            f"{mask_settings.std_percentage:g}%, patch {mask_settings.patch_size}, z_crop "
+            f"{mask_settings.z_crop:g}); share of each volume kept:"
+        )
+        fractions = cast(dict[str, float], model.parameters["mask_fractions"])
+        for series, fraction in sorted(fractions.items()):
+            typer.echo(f"  {series}: {fraction:.1%}")
     if mirror_wedge:
         typer.echo("tilt ranges: MIRRORED, a control for the wedge readout, not a restoration")
     typer.echo(f"network: {model.path}")
@@ -6720,6 +6791,31 @@ def _require_entry(manifest: TiltSeriesManifest, step: str, *entries: SeriesEntr
         manifest.require_entry(step, *entries)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="manifest") from exc
+
+
+def _mask_source(registry: ArtifactRegistry, tomogram: Artifact, model: str) -> Artifact:
+    """The tomogram `model` restored from this very tomogram, to make a mask from."""
+
+    model_id = model if model.startswith("isonet2_model:") else f"isonet2_model:{model}"
+    restored = [
+        artifact
+        for artifact in registry.by_kind(ArtifactKind.DENOISED_TOMOGRAM)
+        if artifact.parameters.get("restoration_model_id") == model_id
+        and artifact.parameters.get("input_tomogram_id") == tomogram.id
+    ]
+    if len(restored) == 1:
+        return restored[0]
+    if not restored:
+        raise typer.BadParameter(
+            f"no tomogram restored by {model_id} from {tomogram.id}; restore-tomogram "
+            f"--model {model_id} makes one",
+            param_hint="mask-from",
+        )
+    raise typer.BadParameter(
+        f"{len(restored)} tomograms restored by {model_id} from {tomogram.id}: "
+        + ", ".join(artifact.id for artifact in restored),
+        param_hint="mask-from",
+    )
 
 
 def _tomogram_artifact(

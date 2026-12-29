@@ -28,6 +28,12 @@
 # OVERWRITE=1 (train, restore and make halves again under the same NAME),
 # METHOD (isonet2), MW_WEIGHT (IsoNet2's -1), CUBE (96), HALVES=1.
 #
+# The paper's second refine: MASK_FROM names an earlier run that restored these
+# very tomograms; IsoNet2's make_mask makes a mask of each from its restored
+# tomogram, and refine draws its subtomograms inside it (train-restoration
+# --mask-from). MASK_DENSITY, MASK_STD, MASK_Z_CROP and MASK_PATCH change the
+# paper's 50, 50 and 0.2 and IsoNet2's patch size 4.
+#
 # The wedge control: MIRROR_WEDGE=1 gives IsoNet2 the mirror of each tilt range
 # (train-restoration --mirror-wedge), a network for the readout only. AGAINST
 # names an earlier run on the same series; the readout then compares the two
@@ -113,6 +119,11 @@ TRAIN_ARGS=(--method "$METHOD")
 [[ -n "${MW_WEIGHT:-}" ]] && TRAIN_ARGS+=(--mw-weight "$MW_WEIGHT")
 [[ -n "${CUBE:-}" ]] && TRAIN_ARGS+=(--cube-size "$CUBE")
 [[ "${MIRROR_WEDGE:-0}" == 1 ]] && TRAIN_ARGS+=(--mirror-wedge)
+[[ -n "${MASK_FROM:-}" ]] && TRAIN_ARGS+=(--mask-from "$MASK_FROM")
+[[ -n "${MASK_DENSITY:-}" ]] && TRAIN_ARGS+=(--mask-density-percentage "$MASK_DENSITY")
+[[ -n "${MASK_STD:-}" ]] && TRAIN_ARGS+=(--mask-std-percentage "$MASK_STD")
+[[ -n "${MASK_Z_CROP:-}" ]] && TRAIN_ARGS+=(--mask-z-crop "$MASK_Z_CROP")
+[[ -n "${MASK_PATCH:-}" ]] && TRAIN_ARGS+=(--mask-patch-size "$MASK_PATCH")
 AGAINST_ARGS=(); [[ -n "${AGAINST:-}" ]] && AGAINST_ARGS=(--against "isonet2_model:$AGAINST")
 
 if [[ "${HALVES:-0}" == 1 ]]; then

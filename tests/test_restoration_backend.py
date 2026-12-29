@@ -4,7 +4,8 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import mrcfile
@@ -16,7 +17,8 @@ from typer.testing import CliRunner
 
 from tomobear import cli
 from tomobear.artifacts import ArtifactRegistry
-from tomobear.backends.isonet2 import RefineSettings, ZeroTiltDefocus
+from tomobear.backends import restoration
+from tomobear.backends.isonet2 import MaskSettings, RefineSettings, ZeroTiltDefocus
 from tomobear.backends.protocols import BackendContext
 from tomobear.backends.restoration import (
     IsoNet2RestorationBackend,
@@ -49,12 +51,19 @@ class FakeIsoNet2:
     the volume it reads, in the orientation it reads it, so a test can tell
     whether the result was turned back; given halves, it doubles each and
     averages them, as IsoNet2's n2n predict averages its two predictions.
+    make_mask writes <stem>_mask.mrc of each rlnTomoName by `mask_rule`, in the
+    orientation it reads the volume; `fail` names a command that exits 1.
     """
 
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
         self.inputs: dict[str, np.ndarray] = {}
+        self.masks: dict[str, np.ndarray] = {}
         self.stars: list[list[dict[str, str]]] = []
+        self.fail: str | None = None
+        self.mask_rule: Callable[[np.ndarray], np.ndarray] = lambda volume: (
+            volume > np.median(volume)
+        ).astype(np.uint8)
 
     def __call__(
         self,
@@ -74,8 +83,19 @@ class FakeIsoNet2:
                 if row[column] != "None":
                     with mrcfile.open(cwd / row[column], permissive=True) as mrc:
                         self.inputs[Path(row[column]).stem] = np.array(mrc.data)
+            if row["rlnMaskName"] != "None":
+                with mrcfile.open(cwd / row["rlnMaskName"], permissive=True) as mrc:
+                    self.masks[Path(row["rlnMaskName"]).stem] = np.array(mrc.data)
+        if words[1] == self.fail:
+            return subprocess.CompletedProcess(words, 1, stdout="", stderr="it failed")
         output_dir = cwd / _option(words, "--output_dir")
         output_dir.mkdir(parents=True, exist_ok=True)
+        if words[1] == "make_mask":
+            for row in table:
+                stem = Path(row["rlnTomoName"]).stem
+                with mrcfile.new(output_dir / f"{stem}_mask.mrc") as mrc:
+                    mrc.set_data(self.mask_rule(self.inputs[stem]))
+            return subprocess.CompletedProcess(words, 0, stdout="masked", stderr="")
         if words[1] == "refine":
             name = (
                 f"network_{_option(words, '--method')}_{_option(words, '--arch')}_"
@@ -257,6 +277,112 @@ def test_n2n_training_gives_isonet2_the_halves_and_not_the_full_tomogram(
     ]
     kept = _read_star(Path(model.parameters["star_path"]))
     assert all(Path(row[column]).is_file() for row in kept for column in _VOLUME_COLUMNS[1:])
+
+
+def test_a_mask_is_made_from_the_restored_tomogram_in_the_frame_of_the_halves(
+    tmp_path: Path,
+) -> None:
+    fake = FakeIsoNet2()
+    item, restored = _masked_input(tmp_path, "TS_01")
+    assert item.mask_source is not None
+
+    model = IsoNet2Trainer(fake).train(
+        [item],
+        _context(tmp_path),
+        model_name="second",
+        settings=RefineSettings(
+            method="isonet2-n2n", epochs=10, save_interval=10, cube_size=16, mw_weight=200.0
+        ),
+        subtomos_per_tomogram=100,
+        mask_settings=MaskSettings(std_percentage=80.0),
+    )
+
+    make_mask, refine = fake.commands
+    assert make_mask[1] == "make_mask" and refine[1] == "refine"
+    assert _option(make_mask, "--input_column") == "rlnTomoName"
+    assert _option(make_mask, "--density_percentage") == "50"
+    assert _option(make_mask, "--std_percentage") == "80"
+    assert _option(make_mask, "--patch_size") == "4"
+    assert _option(make_mask, "--z_crop") == "0.2"
+    # make_mask was given the restored tomogram reversed in z, as the halves are,
+    # and refine the mask it made, in that frame.
+    np.testing.assert_array_equal(fake.inputs["TS_01"], restored[::-1])
+    expected = (restored[::-1] > np.median(restored)).astype(np.uint8)
+    assert not np.array_equal(expected, expected[::-1])
+    np.testing.assert_array_equal(fake.masks["TS_01_mask"], expected)
+    [row] = fake.stars[1]
+    assert Path(row["rlnTomoReconstructedTomogramHalf1"]).stem == "TS_01_even"
+    # The mask stays with the model, named in its STAR; the restored copy goes.
+    run_dir = model.path.parent.parent
+    [kept] = _read_star(Path(model.parameters["star_path"]))
+    assert Path(kept["rlnMaskName"]) == run_dir / "masks" / "TS_01_mask.mrc"
+    assert Path(kept["rlnMaskName"]).is_file()
+    assert not (run_dir / "mask_input").exists()
+    assert model.parent_ids[-1] == item.mask_source.id
+    assert model.parameters["mask_source_ids"] == [item.mask_source.id]
+    assert model.parameters["mask_settings"] == {
+        "density_percentage": 50.0,
+        "std_percentage": 80.0,
+        "patch_size": 4,
+        "z_crop": 0.2,
+    }
+    assert model.parameters["mask_fractions"] == {"TS_01": pytest.approx(expected.mean())}
+    summary = json.loads(Path(model.parameters["summary_path"]).read_text())
+    assert summary["tomograms"][0]["mask_source_id"] == item.mask_source.id
+    assert summary["mask_settings"]["std_percentage"] == 80.0
+
+
+def test_masks_are_refused_from_another_frame_for_some_series_only_or_unusable(
+    tmp_path: Path,
+) -> None:
+    settings = RefineSettings(method="isonet2-n2n", epochs=10, save_interval=10, cube_size=16)
+    item, _ = _masked_input(tmp_path, "TS_01")
+    other, _ = _masked_input(tmp_path, "TS_02")
+
+    def train(inputs, fake=None, **options):
+        return IsoNet2Trainer(fake or FakeIsoNet2()).train(
+            inputs,
+            _context(tmp_path),
+            model_name="second",
+            settings=settings,
+            subtomos_per_tomogram=10,
+            **options,
+        )
+
+    with pytest.raises(ValueError, match="would not lie in this tomogram's frame"):
+        train([replace(item, mask_source=other.mask_source)])
+    with pytest.raises(ValueError, match="a mask for TS_01 and not for the others"):
+        train([item, replace(other, mask_source=None)])
+    with pytest.raises(ValueError, match="no restored tomogram"):
+        train([replace(item, mask_source=None)], mask_settings=MaskSettings())
+
+    def edges_only(volume: np.ndarray) -> np.ndarray:
+        """Voxels kept only within 8 of the top and bottom faces, where refine draws none."""
+
+        mask = np.zeros(volume.shape, np.uint8)
+        mask[:8] = mask[-8:] = 1
+        return mask
+
+    failed = tmp_path / "outputs" / "restoration_models" / "second.failed"
+    for rule, message in (
+        (edges_only, "keeps no voxel 8 voxels or more"),
+        (lambda volume: np.zeros(volume.shape, np.uint8), "keeps no voxel 8 voxels or more"),
+        (lambda volume: np.ones((4, *volume.shape[1:]), np.uint8), "the mask has shape"),
+    ):
+        fake = FakeIsoNet2()
+        fake.mask_rule = rule
+        with pytest.raises(RuntimeError, match=message):
+            train([item], fake)
+        assert [command[1] for command in fake.commands] == ["make_mask"]
+        assert (failed / "make_mask.log").is_file()
+        assert not (failed / "mask_input").exists()
+
+    fake = FakeIsoNet2()
+    fake.fail = "make_mask"
+    with pytest.raises(RuntimeError, match="make_mask failed with exit code 1"):
+        train([item], fake)
+    assert "it failed" in (failed / "make_mask.log").read_text()
+    assert not (tmp_path / "outputs" / "restoration_models" / "second").exists()
 
 
 def test_n2n_refuses_halves_of_another_tomogram(tmp_path: Path) -> None:
@@ -707,6 +833,99 @@ def test_n2n_from_the_command_line_finds_the_halves_and_refuses_stale_ones(
     assert "reconstructed again after its halves" in stale.output
 
 
+def test_mask_from_on_the_command_line_takes_what_that_model_restored(
+    tmp_path: Path, monkeypatch
+) -> None:
+    fake = FakeIsoNet2()
+    registry = ArtifactRegistry.empty()
+    tomogram = _register_lineage(tmp_path, registry, "TS_01")
+    for branch in ("even", "odd"):
+        registry.add(_half(tmp_path, tomogram, branch))
+    manifest = tmp_path / "TS_01.json"
+    manifest.write_text(_manifest("TS_01").model_dump_json())
+    registry_path = tmp_path / "artifacts.json"
+    registry.write(registry_path)
+    executable = tmp_path / "isonet.py"
+    executable.touch()
+    monkeypatch.setattr(cli, "IsoNet2Trainer", lambda: IsoNet2Trainer(fake))
+    monkeypatch.setattr(cli, "_restoration_backend", lambda name: IsoNet2RestorationBackend(fake))
+    # The 2 x 3 x 4 tomogram has no voxel 8 from its faces: the edge rule has its own test.
+    monkeypatch.setattr(restoration, "_mask_fraction", lambda mask, shape, cube: 0.25)
+    common = [
+        "--manifest",
+        str(manifest),
+        "--registry",
+        str(registry_path),
+        "--out",
+        str(tmp_path / "outputs"),
+        "--device",
+        "cpu",
+        "--isonet2-executable",
+        str(executable),
+    ]
+    train = [
+        "train-restoration",
+        "--method",
+        "isonet2-n2n",
+        "--epochs",
+        "10",
+        "--save-interval",
+        "10",
+        "--cube-size",
+        "16",
+        *common,
+    ]
+
+    first = CliRunner().invoke(cli.app, [*train, "--name", "first"])
+    assert first.exit_code == 0, first.output
+    unrestored = CliRunner().invoke(cli.app, [*train, "--name", "second", "--mask-from", "first"])
+    assert unrestored.exit_code != 0
+    assert "no tomogram restored by isonet2_model:first from TS_01:tomogram:fine" in (
+        unrestored.output
+    )
+    restored = CliRunner().invoke(
+        cli.app, ["restore-tomogram", "--model", "isonet2_model:first", *common]
+    )
+    assert restored.exit_code == 0, restored.output
+    # What another model restored, and what this one restored from another
+    # tomogram of the series, are not taken.
+    registry = ArtifactRegistry.load(registry_path)
+    made = registry.get("TS_01:tomogram:full:isonet2:first")
+    for suffix, update in (
+        ("other-model", {"restoration_model_id": "isonet2_model:other"}),
+        ("other-tomogram", {"input_tomogram_id": "TS_01:tomogram:bin8"}),
+    ):
+        registry.add(
+            made.model_copy(
+                update={"id": f"{made.id}:{suffix}", "parameters": {**made.parameters, **update}}
+            )
+        )
+    registry.commit(registry_path)
+    loose = CliRunner().invoke(cli.app, [*train, "--name", "second", "--mask-std-percentage", "80"])
+    assert loose.exit_code != 0
+    assert "need --mask-from" in loose.output
+    assert [command[1] for command in fake.commands] == ["refine", "predict"]
+
+    second = CliRunner().invoke(
+        cli.app,
+        [*train, "--name", "second", "--mask-from", "first", "--mask-std-percentage", "80"],
+    )
+
+    assert second.exit_code == 0, second.output
+    assert "(density 50%, std 80%, patch 4, z_crop 0.2)" in second.output
+    assert "TS_01: 25.0%" in second.output
+    make_mask = fake.commands[2]
+    assert make_mask[1] == "make_mask" and _option(make_mask, "--std_percentage") == "80"
+    # make_mask read what isonet2_model:first restored, reversed into IsoNet2's frame.
+    first_restored = ArtifactRegistry.load(registry_path).get("TS_01:tomogram:full:isonet2:first")
+    np.testing.assert_array_equal(
+        fake.inputs["TS_01"], np.asarray(zarr.open(first_restored.path, mode="r")[:])[::-1]
+    )
+    model = ArtifactRegistry.load(registry_path).get("isonet2_model:second")
+    assert model.parameters["mask_source_ids"] == ["TS_01:tomogram:full:isonet2:first"]
+    assert "TS_01:tomogram:full:isonet2:first" in model.parent_ids
+
+
 def test_restoration_input_of_an_uncorrected_tomogram_uses_the_series_ctf_model(
     tmp_path: Path,
 ) -> None:
@@ -791,6 +1010,62 @@ def _input(
         amplitude_contrast=0.07,
         ctf_corrected=flipped,
     )
+
+
+MASK_SHAPE = (20, 18, 24)
+"""Large enough to hold voxels 8 from every face, for a 16-voxel cube."""
+
+
+def _masked_input(tmp_path: Path, series: str) -> tuple[RestorationInput, np.ndarray]:
+    """A series with halves and a tomogram an earlier network restored from it.
+
+    The restored volume rises with depth, so a mask made from it turned over in
+    z differs from one made from it as it is.
+    """
+
+    rng = np.random.default_rng(int(series[-2:]))
+    base = _input(tmp_path, series)
+    volumes: dict[str, tuple[Path, np.ndarray]] = {}
+    for name in ("full", "even", "odd", "restored"):
+        data = rng.standard_normal(MASK_SHAPE).astype(np.float32)
+        if name == "restored":
+            data += np.linspace(-3.0, 3.0, MASK_SHAPE[0], dtype=np.float32)[:, None, None]
+        path = tmp_path / f"{series}_{name}_large.zarr"
+        zarr.save(path, data)
+        volumes[name] = (path, data)
+    tomogram = base.tomogram.model_copy(update={"path": volumes["full"][0], "shape": MASK_SHAPE})
+    halves = tuple(
+        tomogram.model_copy(
+            update={
+                "id": f"{tomogram.id}:{branch}",
+                "path": volumes[branch][0],
+                "parent_ids": [tomogram.id],
+                "parameters": {
+                    **tomogram.parameters,
+                    "tomogram_branch": branch,
+                    "full_tomogram_id": tomogram.id,
+                },
+            }
+        )
+        for branch in ("even", "odd")
+    )
+    restored = Artifact(
+        id=f"{series}:tomogram:full:isonet2:first",
+        kind=ArtifactKind.DENOISED_TOMOGRAM,
+        path=volumes["restored"][0],
+        shape=MASK_SHAPE,
+        dtype="float32",
+        axis_order=AxisOrder.ZYX,
+        pixel_spacing_angstrom=13.5,
+        parent_ids=[tomogram.id],
+        parameters={
+            "tilt_series_id": series,
+            "input_tomogram_id": tomogram.id,
+            "restoration_model_id": "isonet2_model:first",
+        },
+    )
+    item = replace(base, tomogram=tomogram, halves=halves, mask_source=restored)
+    return item, volumes["restored"][1]
 
 
 def _half_values(series: str, branch: str) -> np.ndarray:

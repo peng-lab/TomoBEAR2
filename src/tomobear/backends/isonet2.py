@@ -2,8 +2,8 @@
 
 IsoNet2 (github.com/IsoNet-cryoET/IsoNet2) trains one network per dataset and
 applies it to tomograms. Everything here is pure: the volumes it reads, the
-STAR file that lists them, and its `refine` and `predict` command lines. The
-backend in restoration.py runs them.
+STAR file that lists them, and its `refine`, `make_mask` and `predict` command
+lines. The backend in restoration.py runs them.
 
 Orientation. IsoNet2 reads a tomogram with mrcfile, so as (z, y, x), and builds
 its missing wedge in the (kz, kx) plane (IsoNet/utils/missing_wedge.py, called
@@ -300,6 +300,70 @@ def refine_command(
     if settings.ncpus is not None:
         command += ["--ncpus", str(settings.ncpus)]
     return command
+
+
+@dataclass(frozen=True)
+class MaskSettings:
+    """IsoNet2 make_mask's options, all passed, so its own defaults never decide.
+
+    The defaults are IsoNet2's (2.0.0-beta) and what the paper used on
+    EMPIAR-11830 ("the default IsoNet2 settings": std 50%, density 50%, z_crop
+    0.2). Its HIV run and its README take std 80. Each percentage is about the
+    share of voxels kept: those with the highest local maximum of the negated
+    volume (dense, dark), and those with the highest local standard deviation.
+    z_crop leaves z_crop / 2 of the depth out at the top and at the bottom.
+    refine draws its subtomogram centres only inside the mask; the loss does
+    not see it.
+    """
+
+    density_percentage: float = 50.0
+    std_percentage: float = 50.0
+    patch_size: int = 4
+    z_crop: float = 0.2
+
+    def __post_init__(self) -> None:
+        for name in ("density_percentage", "std_percentage"):
+            value = getattr(self, name)
+            if not 0 < value <= 100:
+                raise ValueError(f"{name} must be above 0 and at most 100, not {value:g}")
+        if self.patch_size < 1:
+            raise ValueError("patch_size must be at least 1")
+        if not 0 <= self.z_crop < 1:
+            raise ValueError(f"z_crop must be at least 0 and below 1, not {self.z_crop:g}")
+
+
+def make_mask_command(
+    executable: Path,
+    star_path: Path,
+    output_dir: Path,
+    settings: MaskSettings,
+) -> list[str]:
+    """make_mask writes <output_dir>/<volume stem>_mask.mrc per row and its paths
+    back into the STAR it read, so it is given a STAR of its own."""
+
+    return [
+        str(executable),
+        "make_mask",
+        str(star_path),
+        "--output_dir",
+        str(output_dir),
+        "--input_column",
+        INPUT_COLUMN,
+        "--patch_size",
+        str(settings.patch_size),
+        "--density_percentage",
+        f"{settings.density_percentage:g}",
+        "--std_percentage",
+        f"{settings.std_percentage:g}",
+        "--z_crop",
+        f"{settings.z_crop:g}",
+    ]
+
+
+def mask_file(output_dir: Path, volume: Path) -> Path:
+    """Where make_mask leaves the mask of a volume: <output_dir>/<stem>_mask.mrc."""
+
+    return output_dir / f"{volume.stem}_mask.mrc"
 
 
 def model_file(output_dir: Path, settings: RefineSettings) -> Path:
