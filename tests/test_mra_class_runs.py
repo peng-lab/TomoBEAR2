@@ -204,3 +204,28 @@ def test_a_lane_refines_one_class_locally_symmetry_expanded(tmp_path):
     assert record["setup"]["derived"]["particles"] == 4 * members
     assert record["setup"]["request"]["resolved"]["symmetry_expansion"] == 4
     assert completed(node_folder(run, 1)) is not None
+
+
+def test_a_run_from_before_the_rename_still_names_its_stacks(tmp_path):
+    """Its tables hold their metadata under the package's old name (until 14 December
+    2026): read without it, a run had no stacks, no pixel size and no project."""
+
+    import pyarrow.parquet as pq
+
+    from tomobear.relion_export import origins_from_setup
+    from tomobear.reports.classification_reader import read_classification
+
+    project, run = _first_run(tmp_path)
+    now, origins = read_classification(run), origins_from_setup(run)
+    for path in run.rglob("*.parquet"):
+        table = pq.read_table(path)
+        (stored,) = table.schema.metadata.values()
+        pq.write_table(
+            table.replace_schema_metadata({b"cryoet_pipeline": stored}), path)  # rename: keep
+    old = read_classification(run)
+    assert old.problems == now.problems  # both: the project has no tomograms
+    assert (old.box_px, old.pixel_size_angstrom) == (now.box_px, now.pixel_size_angstrom)
+    assert old.pixel_size_angstrom
+    tag = int(old.tags[0])
+    np.testing.assert_array_equal(old.aligned_particle(tag, None), now.aligned_particle(tag, None))
+    assert origins_from_setup(run) == origins

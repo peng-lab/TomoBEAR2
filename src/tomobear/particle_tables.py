@@ -18,6 +18,8 @@ import numpy as np
 from tomobear.runs import canonical_json
 
 METADATA_KEY = b"tomobear"
+OLD_METADATA_KEY = b"cryoet_pipeline"  # rename: keep
+"""The key of tables written before the package was renamed (14 December 2026)."""
 DYNAMO_POSES = {
     "angles": "tdrot, tilt, narot in degrees, as columns 7-9 of a Dynamo table",
     "shifts": "pixels of the particle's box, as columns 4-6 of a Dynamo table",
@@ -48,7 +50,8 @@ def read_particle_table(path: Path) -> tuple[dict[str, np.ndarray], dict[str, An
     import pyarrow.parquet as pq
 
     table = pq.read_table(path)
-    raw = (table.schema.metadata or {}).get(METADATA_KEY)
+    stored = table.schema.metadata or {}
+    raw = stored.get(METADATA_KEY) or stored.get(OLD_METADATA_KEY)
     columns = {name: table.column(name).to_numpy(zero_copy_only=False)
                for name in table.column_names}
     return columns, json.loads(raw) if raw else {}
