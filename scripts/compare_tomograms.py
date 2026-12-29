@@ -38,6 +38,10 @@ The other volume is matched to this pipeline's, not resampled:
 Both are drawn as the report draws a tomogram (tomobear.reports.imaging): a
 10 nm slab, smoothed by one voxel, each volume on its own grey scale.
 
+The left side of a pair may also be an MRC, (z, y, x) like this pipeline's
+tomograms: one that scripts/dose_filter_check.py rebuilt from a tomogram's
+own stack, for example. It is drawn as this pipeline's.
+
 Writes only the PDF. Nothing is registered.
 """
 
@@ -461,12 +465,12 @@ def _caption(comparison: Comparison) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--registry", type=Path, required=True)
+    parser.add_argument("--registry", type=Path, help="needed for tomogram ids")
     parser.add_argument(
         "--pair",
         action="append",
         required=True,
-        help="'<tomogram id>=<MRC path>': a pipeline tomogram and the other reconstruction",
+        help="'<tomogram id or MRC>=<MRC path>': a pipeline tomogram and the other reconstruction",
     )
     parser.add_argument("--label", default="other", help="what the other volumes are")
     parser.add_argument("--out", type=Path, required=True, help="PDF to write")
@@ -478,32 +482,42 @@ def main(argv: list[str] | None = None) -> int:
     from tomobear.artifacts import ArtifactRegistry
     from tomobear.models import ArtifactKind
 
-    registry = ArtifactRegistry.load(args.registry)
+    registry = ArtifactRegistry.load(args.registry) if args.registry else None
     pages = []
     for pair in args.pair:
         if "=" not in pair:
-            parser.error(f"--pair {pair!r} is not '<tomogram id>=<MRC path>'")
+            parser.error(f"--pair {pair!r} is not '<tomogram id or MRC>=<MRC path>'")
         tomogram_id, path_text = pair.split("=", 1)
-        try:
-            artifact = registry.get(tomogram_id)
-        except KeyError:
-            series = tomogram_id.split(":", 1)[0]
-            known = sorted(
-                tomogram.id
-                for tomogram in registry.by_kind(ArtifactKind.TOMOGRAM)
-                if tomogram.id.startswith(f"{series}:")
-            )
-            print(
-                f"no {tomogram_id} in {args.registry}; tomograms of {series}: "
-                + (", ".join(known) or "none"),
-                file=sys.stderr,
-            )
-            return 1
-        if artifact.pixel_spacing_angstrom is None:
-            print(f"{tomogram_id} records no voxel size", file=sys.stderr)
-            return 1
-        voxel = float(artifact.pixel_spacing_angstrom)
-        ours = cast(Any, zarr.open(artifact.path, mode="r"))
+        if Path(tomogram_id).is_file():
+            left = mrcfile.mmap(Path(tomogram_id), mode="r", permissive=True)
+            ours = left.data
+            voxel = float(left.voxel_size.x)
+            if voxel <= 0:
+                print(f"{tomogram_id} records no voxel size", file=sys.stderr)
+                return 1
+        elif registry is None:
+            parser.error(f"{tomogram_id!r} is not a file, and a tomogram id needs --registry")
+        else:
+            try:
+                artifact = registry.get(tomogram_id)
+            except KeyError:
+                series = tomogram_id.split(":", 1)[0]
+                known = sorted(
+                    tomogram.id
+                    for tomogram in registry.by_kind(ArtifactKind.TOMOGRAM)
+                    if tomogram.id.startswith(f"{series}:")
+                )
+                print(
+                    f"no {tomogram_id} in {args.registry}; tomograms of {series}: "
+                    + (", ".join(known) or "none"),
+                    file=sys.stderr,
+                )
+                return 1
+            if artifact.pixel_spacing_angstrom is None:
+                print(f"{tomogram_id} records no voxel size", file=sys.stderr)
+                return 1
+            voxel = float(artifact.pixel_spacing_angstrom)
+            ours = cast(Any, zarr.open(artifact.path, mode="r"))
         handle = mrcfile.mmap(Path(path_text), mode="r", permissive=True)
         other = handle.data
         other_voxel = float(handle.voxel_size.x)

@@ -255,8 +255,27 @@ The first version matched each of three slabs on its own. On P8 and P6 the
 slabs scored 0.05 to 0.12 and their offsets spread over 85 and 209 voxels,
 so the authors' slabs were drawn at other depths than ours, and P8 was
 called a mirror image. Both pipelines process every series the same way, so
-the hand cannot differ between series; P35 and P6 came out with the same
-hand. The one-offset fit has not run on these series yet.
+the hand cannot differ between series.
+
+Rerun with one offset (2026-12-28):
+
+| series | offset (voxels) | mean slab correlation | turned the other way |
+|---|---|---|---|
+| P35 | −5 | 0.072 | 0.018 |
+| P6 | −31 | 0.026 | 0.012 |
+| P8 | uncertain | 0.017 | 0.013 |
+
+P35 and P6 have the same hand as ours.
+
+The slabs correlate in the order of the tilt-angle shift AreTomo2 found in
+our alignment: +1° for P35, +8° for P6 and +10° for P8. P17 got +9°. Both
+2022 series got +15°, the end of the search range. If the authors
+reconstructed without such a shift, our volume is turned about the tilt axis
+against theirs by that angle. Across the 0.8 µm field a slab then moves in
+depth by about ±70 nm at 10°, but only ±7 nm at 1°. This is not measured:
+three series could fall in that order by chance. Until it is measured, P35 is
+the one fair pair among the six. On P35 the authors' tomogram has visibly
+more contrast than ours.
 
 The authors' MRC labels name steps this pipeline does differently. They
 exposure-filtered the images ("Exposure filtered on images with 1.1552
@@ -264,6 +283,40 @@ e/(A^2)/s"); we do no dose filtering. They aligned frames with RELION's
 MotionCorr2; we use MotionCor3. They phase-flipped with ctfPhaseFlip, then
 reconstructed with TILT and ASSEMBLEVOL, and finally rotated with `clip rotx`.
 Their tomograms are 512 voxels thick; ours are 500.
+
+### Exposure filtering on P35
+
+The CTF does not explain the contrast gap at bin4: P35's first zero lies at
+17.2 Å, beyond bin4's 15.7 Å Nyquist. The exposure filter is the first
+candidate. P35's last views were taken after about 50 e/Å², and the critical
+exposure at 300 kV is about 27 e/Å² at 15.7 Å. So those views would keep 0.4
+of their amplitude at Nyquist and 0.7 at 30 Å.
+
+`scripts/dose_filter_check.py` tests this on one tomogram with one change. It
+reconstructs the tomogram's own CTF-corrected stack twice with IMOD tilt,
+using the geometry and radial filter the tomogram recorded. One run uses the
+stack as it is (`<series>_control.mrc`); the other runs IMOD `mtffilter` on it
+first (`<series>_dosefiltered.mrc`). mtffilter applies Grant and Grigorieff's
+filter with IMOD's default constants, at every frequency. The dose of each
+view comes from the mdoc: PriorRecordDose and ExposureDose, written in the
+stack's order. The script refuses a view without either field, because a
+dose-symmetric stack is not stored in the order it was taken. The control is
+correlated with the registered tomogram, to show that the reconstruction was
+rebuilt as the pipeline made it. `compare_tomograms.py` now also takes an MRC
+on the left of a pair, so each volume can face the authors' 1680.
+
+What the tests verified, with the local IMOD:
+
+- mtffilter's weighting matched Grant and Grigorieff to within about 3%.
+- On a dose-symmetric series stored in tilt-angle order, each view was
+  weakened by its own prior dose.
+
+Not run on P35 yet.
+
+If the per-slab correlation with the authors' volume rises, that does not by
+itself point to the exposure filter: any low-pass would raise it, because the
+two pipelines disagree most at high frequency. The question is the contrast
+seen on the page.
 
 ## Not done
 

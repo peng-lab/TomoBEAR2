@@ -226,6 +226,42 @@ def test_the_command_line_writes_a_page_per_pair(tmp_path: Path, capsys) -> None
     assert "does not resample" in capsys.readouterr().err
 
 
+def test_an_mrc_stands_in_for_the_pipeline_tomogram(tmp_path: Path, capsys) -> None:
+    """dose_filter_check's volumes are MRCs in the tomogram's frame; no registry is needed."""
+
+    ours, other = _pair(2, 1, True, 7, -9, True, False)
+    rebuilt = tmp_path / "TS_01_dosefiltered.mrc"
+    with mrcfile.new(rebuilt) as mrc:
+        mrc.set_data(ours)
+        mrc.voxel_size = VOXEL
+    authors = tmp_path / "1680.rec"
+    with mrcfile.new(authors) as mrc:
+        mrc.set_data(other)
+        mrc.voxel_size = VOXEL
+    out = tmp_path / "compare.pdf"
+
+    status = compare_tomograms.main(["--out", str(out), "--pair", f"{rebuilt}={authors}"])
+
+    assert status == 0
+    assert out.read_bytes().startswith(b"%PDF")
+    printed = capsys.readouterr().out
+    assert f"matching {authors} to {rebuilt}" in printed
+    assert "turned 90 degrees, mirrored in x, shifted by (7, -9)" in printed
+    assert "the two have the same hand" in printed
+
+    # A tomogram id still needs the registry it is in.
+    with pytest.raises(SystemExit):
+        compare_tomograms.main(["--out", str(out), "--pair", f"TS_01:tomogram:fine:bin4={authors}"])
+    assert "needs --registry" in capsys.readouterr().err
+
+    # An MRC without a voxel size is refused.
+    with mrcfile.open(rebuilt, mode="r+") as mrc:
+        mrc.voxel_size = 0.0
+    status = compare_tomograms.main(["--out", str(out), "--pair", f"{rebuilt}={authors}"])
+    assert status == 1
+    assert "records no voxel size" in capsys.readouterr().err
+
+
 def test_shifts_found_on_reduced_images_are_given_in_voxels(monkeypatch) -> None:
     """With registration on images reduced by 2, the shift still comes back in voxels."""
 
