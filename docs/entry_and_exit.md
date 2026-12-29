@@ -87,6 +87,9 @@ particles are known by their table, not by their voxels.
 
 - RELION 5, for a class of an MRA run, checked by RELION itself
   (`scripts/export_relion.py`, [relion_export.md](relion_export.md)).
+- Warp's M, from a finished RELION 5 refinement, its geometry and CTF checked by
+  warpylib and RELION, not yet run with M (`scripts/export_m.py`,
+  [m_export.md](m_export.md)).
 - Dynamo's layout, for a lane's particle stacks (`scripts/export_dynamo.py`).
 - Picks over the tomogram for ChimeraX and 3dmod (`visualize-picks`).
 - Classes of an MRA run over their tomograms, for ChimeraX and 3dmod

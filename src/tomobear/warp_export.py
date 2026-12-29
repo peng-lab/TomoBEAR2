@@ -1,9 +1,10 @@
 """Tilt series for Warp's tools: a series' XML and stack, and its shifts back.
 
 miss-alignment (warpem) reads and writes Warp's tilt-series XML through
-warpylib, and M reads the same files; so a series exported here is what both
-start from. Only the global geometry crosses: a rotation, a tilt angle and a
-shift per image, and one x-axis tilt per series. Warp's deformation grids
+warpylib. M reads files of the same kind, but not these: its export is
+tomobear.m_export, in RELION's frame, the mirror image of the one here. Only
+the global geometry crosses: a rotation, a tilt angle and a shift per image,
+and one x-axis tilt per series. Warp's deformation grids
 (GridMovementX/Y, GridVolumeWarpX/Y/Z), which miss-alignment's local [3, 3]
 mode and M write, have no place in an IMOD transform, and reading them back is
 refused rather than flattened.
@@ -31,15 +32,17 @@ and its matrix equals Rz(axis) Ry(-angle) Rx(level_x) (checked against
 warpylib's own euler_to_matrix and rotate_x to 1e-16). So Warp's volume is the
 pipeline's canonical one, voxel for voxel, when
 
-    angle   = theta (the .tlt angle, as WarpTools' own IMOD import takes it)
+    angle   = theta (the .tlt angle; WarpTools' ts_import negates an mdoc's unless
+              --dont_invert is given, and its volume is then IMOD's standard one)
     axis    = the rotation of A^-1
     level_x = xtilt
     offset  = (c - n/2) - A^-1 D + [R]_xy (N/2 - C'),
 
 `R` the rotation above. Particle positions of the pipeline's tomograms are then
-Warp's without a mirror. The defocus handedness (Warp's AreAnglesInverted, its
-ts_defocus_hand) is a separate question and is not settled here: nothing CTF
-is exported, as miss-alignment runs with apply_ctf False by default.
+Warp's without a mirror. Nothing CTF is exported, as miss-alignment runs with
+apply_ctf False by default, so AreAnglesInverted has no effect here; in this
+mirrored frame it would be False for RELION's rlnTomoHand -1, the opposite of
+tomobear.m_export's.
 
 What Warp's model cannot hold is reported, as in the RELION export: a rotation
 per image, so tiltalign's per-view magnification and any stretch or skew are
@@ -283,7 +286,6 @@ def tilt_series_xml(
             "VolumeDimensionsAngstrom": ", ".join(_number(v) for v in volume),
             "ImageDimensionsAngstrom": f"{_number(image_x)}, {_number(image_y)}",
             "UnselectFilter": "False",
-            "UnselectManual": "",
             "CTFResolutionEstimate": "0",
         },
     )

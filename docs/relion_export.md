@@ -458,7 +458,8 @@ alignment solved without one; not decided.
 - **Hand (rlnTomoHand).** RELION's documentation: it "has to be determined
   experimentally. In our experiments, it has always been -1." The check writes
   -1; nothing here measures it. It does not matter for geometry or at ~20 A, it
-  matters for the defocus gradient at high tilt and high resolution.
+  matters for the defocus gradient at high tilt and high resolution. `m_commands.sh
+  check` of an M export has Warp measure it on the tilt images ([m_export.md](m_export.md)).
 - **Astigmatism angle.** CTFFIND fits on the aligned stack
   (`astigmatism_frame: aligned_stack`); `defocus_angle_in_raw_frame` turns the
   angle back by the alignment's rotation. Not checked against a fit on raw images.
