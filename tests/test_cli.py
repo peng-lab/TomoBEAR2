@@ -15,6 +15,7 @@ from tomobear import cli
 from tomobear.artifacts import ArtifactRegistry
 from tomobear.backends.alignment import ImodTiltXcorrAlignmentBackend
 from tomobear.backends.motion import MotionCor3MotionCorrectionBackend
+from tomobear.backends.picking import PYTOM_RNG_SEED
 from tomobear.backends.restoration import IsoNet2RestorationBackend
 from tomobear.backends.segmentation import MemBrainSegSegmentationBackend
 from tomobear.models import (
@@ -1390,10 +1391,11 @@ def test_pick_particles_refuses_a_volume_split_before_reading_anything(
     assert "volume split must be 'x,y,z'" in result.output
 
 
-def test_pick_particles_hands_the_volume_split_to_the_backend(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
+def _parameters_pick_particles_hands_on(
+    tmp_path: Path, monkeypatch, runs: Sequence[Sequence[str]]
+) -> list[dict[str, object]]:
+    """The parameters pick-particles gives its backend, once per run of extra options."""
+
     tomogram_path = tmp_path / "tomogram.zarr"
     zarr.save(tomogram_path, np.ones((2, 3, 4), dtype=np.float32))
     registry_path = tmp_path / "artifacts.json"
@@ -1454,13 +1456,35 @@ def test_pick_particles_hands_the_volume_split_to_the_backend(
         "cuda",
     ]
 
-    for extra in (["--pytom-volume-split", "2,2,1"], []):
+    for extra in runs:
         result = CliRunner().invoke(cli.app, [*base, *extra])
         assert isinstance(result.exception, RuntimeError), result.output
+    return handed
 
-    split, unsplit = handed
+
+def test_pick_particles_hands_the_volume_split_to_the_backend(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    split, unsplit = _parameters_pick_particles_hands_on(
+        tmp_path, monkeypatch, [["--pytom-volume-split", "2,2,1"], []])
     assert split["pytom_volume_split"] == "2,2,1"
     assert "pytom_volume_split" not in unsplit
+
+
+def test_pick_particles_gives_pytom_one_seed_unless_told_another(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    # pytom's command line draws a new random-phase seed for every run it is given
+    # none, and then a search run again keeps other picks (P-12 in the picking
+    # playbook). A seed as pytom draws them, eight random bytes, passes too.
+    default, given, drawn = _parameters_pick_particles_hands_on(
+        tmp_path, monkeypatch,
+        [[], ["--pytom-rng-seed", "7"], ["--pytom-rng-seed", "16624184499262119753"]])
+    assert default["pytom_rng_seed"] == PYTOM_RNG_SEED == 321
+    assert given["pytom_rng_seed"] == 7
+    assert drawn["pytom_rng_seed"] == 16624184499262119753
 
 
 def test_pick_particles_takes_the_template_of_the_label_it_is_told(

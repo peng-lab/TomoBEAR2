@@ -39,6 +39,7 @@ job = json.loads(Path(value("-j")).read_text())
 work = Path(job["output_dir"])
 stem = Path(job["tomogram"]).stem
 seen = {{"argv": args, "job": job, "tomogram_exists": Path(job["tomogram"]).is_file(),
+        "whitening_exists": Path(job["whitening_filter"]).is_file(),
         "volumes": [(work / f"{{stem}}_{{kind}}.mrc").is_symlink()
                     for kind in ("scores", "angles")]}}
 with mrcfile.open(value("--tomogram-mask")) as mrc:
@@ -150,6 +151,35 @@ def test_the_lane_s_extraction_is_repeated_with_its_mask_at_the_larger_count(tmp
     assert "3 of the lane's 3 picks among the first 3 (100.0%)" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lane_seed, warned", [(5, True), (9, False), (None, False)],
+                         ids=["another seed", "the same seed", "no job on record"])
+def test_the_check_says_when_the_two_searches_drew_different_seeds(
+        tmp_path, capsys, lane_seed, warned):
+    # Before 29 December 2026 every search drew its own random-phase seed, and then
+    # only the strongest picks agree (P-12): the check alone read as a failure.
+    project, lane, fake, _, _, _ = _setup(tmp_path)
+    registry_path = project / "artifacts.json"
+    registry = ArtifactRegistry.load(registry_path)
+    unmasked = registry.get("TS_X:picks:full:pytom-match-pick:bin8-nomask")
+    job = Path(str(unmasked.parameters["pytom_job_json_path"]))
+    job.write_text(json.dumps({**json.loads(job.read_text()), "rng_seed": 9,
+                               "random_phase_correction": True}))
+    if lane_seed is not None:
+        masked = registry.get("TS_X:picks:full:pytom-match-pick:bin8")
+        lane_job = masked.path.parent / "masked_job.json"
+        lane_job.write_text(json.dumps({"rng_seed": lane_seed, "random_phase_correction": True}))
+        registry.add(masked.model_copy(update={"parameters": {
+            **masked.parameters, "pytom_job_json_path": str(lane_job)}}), replace=True)
+        registry.commit(registry_path)
+
+    assert _run(project, lane, fake) == 0
+
+    summary = json.loads((project / "pick-count" / "TS_X_summary.json").read_text())
+    assert summary["random_phase_seeds"] == {"scores": 9, "lane": lane_seed}
+    printed = capsys.readouterr().out
+    assert ("random-phase seeds differ (9 and 5)" in printed) is warned
+
+
 def test_a_second_run_does_not_write_over_the_first(tmp_path):
     project, lane, fake, *_ = _setup(tmp_path)
     assert _run(project, lane, fake) == 0
@@ -205,6 +235,31 @@ def test_the_check_counts_lane_picks_within_a_voxel():
     assert check["matched_share"] == 0.5
     assert check["median_score_difference"] == pytest.approx(0.005)
 
+
+def test_relative_paths_reach_pytom_as_they_do_from_the_sbatch(tmp_path, monkeypatch):
+    """The sbatch gives a relative --project and the registry records relative paths;
+    pytom runs in the work folder, where those do not lead. All four tasks of job
+    45609146 stopped on "-j got a file path that does not exist" (Munich,
+    28 December 2026)."""
+    project, lane, fake, record, _, _ = _setup(tmp_path)
+    registry_path = project / "artifacts.json"
+    registry = ArtifactRegistry.load(registry_path)
+    unmasked = registry.get("TS_X:picks:full:pytom-match-pick:bin8-nomask")
+    kept = ("pytom_job_json_path", "pytom_scores_volume_path", "pytom_angles_volume_path",
+            "pytom_whitening_filter_path")
+    registry.add(unmasked.model_copy(update={"parameters": {
+        **unmasked.parameters,
+        **{name: str(Path(unmasked.parameters[name]).relative_to(tmp_path))
+           for name in kept}}}), replace=True)
+    registry.commit(registry_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert _run(project.relative_to(tmp_path), lane.relative_to(tmp_path), fake) == 0
+
+    seen = json.loads(record.read_text())
+    assert seen["tomogram_exists"] and seen["whitening_exists"]
+    assert seen["volumes"] == [True, True]
+    assert (project / "pick-count" / "TS_X_summary.json").is_file()
 
 def test_a_task_leaves_a_lane_on_the_projects_other_series_free(tmp_path, monkeypatch):
     """submit_lanes refuses a lane while a job of its project runs on its series, and

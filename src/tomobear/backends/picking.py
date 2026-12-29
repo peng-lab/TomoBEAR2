@@ -45,6 +45,13 @@ from tomobear.tool_versions import package_version_of
 _PREVIEW_FALLBACK_SLAB_PX = 10
 """Slab depth for the map preview when neither a diameter nor a template box is known."""
 
+PYTOM_RNG_SEED = 321
+"""pick-particles' seed for pytom's random-phase noise map: pytom's own default in its
+Python API (TMJob, pytom_tm 0.14.0). Its command line draws a new seed per run when none
+is given, and then a search run again keeps only its strongest picks: of a masked HIV-1
+Gag lane's 3600 picks per series, 12-34% recurred at the same voxel from another seed
+(hiv5, Munich, 28 December 2026)."""
+
 
 class PytomMatchPickBackend:
     """Run pytom-match-pick template matching, optionally masked by a segmentation."""

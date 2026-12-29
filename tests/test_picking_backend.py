@@ -822,6 +822,13 @@ def test_dose_is_passed_only_alongside_per_tilt_weighting(tmp_path: Path) -> Non
     assert "--dose-accumulation" not in unweighted
 
 
+def test_the_seed_pick_particles_gives_reaches_pytom(tmp_path: Path) -> None:
+    seeded = _match_command(tmp_path, pytom_random_phase_correction=True, pytom_rng_seed=321)
+    assert seeded[seeded.index("--rng-seed") + 1] == "321"
+    # Only a context built without the CLI leaves it out, and pytom then draws one.
+    assert "--rng-seed" not in _match_command(tmp_path, pytom_random_phase_correction=True)
+
+
 def test_dose_is_omitted_when_the_mdoc_had_none(tmp_path: Path) -> None:
     command = _match_template_command(
         Path("pytom_match_template.py"),

@@ -408,9 +408,15 @@ def job_differences(real_job: Path, null_job: Path,
 
     first, second = (json.loads(path.read_text()) for path in (real_job, null_job))
     one, other = names
+    # pytom reads the seed for its random-phase noise map alone, so without that
+    # correction in either search two seeds are one search. pick-particles gives 321
+    # since 29 December 2026, where pytom drew one per search before.
+    seed_read = any(job.get("random_phase_correction") for job in (first, second))
     differing = []
     for key in sorted(set(first) | set(second)):
         if key in _EXPECTED_JOB_DIFFERENCES or first.get(key) == second.get(key):
+            continue
+        if key == "rng_seed" and not seed_read:
             continue
         if key in _COMPARED_BY_PRESENCE and (first.get(key) is None) == (second.get(key) is None):
             continue

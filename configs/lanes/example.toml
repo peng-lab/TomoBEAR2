@@ -294,6 +294,10 @@ gpu_ids = "0"
 # z_axis_symmetry = 4
 # If picking runs out of GPU memory, split the tomogram: "x,y,z" pieces.
 # volume_split = "2,2,1"
+# The random-phase correction's seed. Left out, 321 for every search, so a lane
+# run again picks the same; another seed is another draw of the noise, not a
+# better search.
+# rng_seed = 321
 # Keep the score and angle volumes beside the picks (about a GB each per series
 # at bin8), to try another cut-off, exclusion distance or mask without a re-match.
 # keep_score_volume = true

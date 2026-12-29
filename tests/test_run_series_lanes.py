@@ -839,3 +839,19 @@ def test_miss_alignment_keys_are_refused_for_the_other_backends():
     config["fine_align"]["missalignment_iterations"] = 2
     with pytest.raises(SystemExit, match="missalignment_iterations does not apply"):
         run_series.build_steps(config, Path("outputs/p"), "161")
+
+
+def test_a_seed_renders_as_a_valid_option_only_when_set():
+    # Left out, pick-particles' own fixed seed is used: no lane sets one yet, so the
+    # test of every lane's commands cannot see the option.
+    config = copy.deepcopy(_lane("gag-bin8"))
+    config["pick"].pop("rng_seed", None)
+    unset = dict(run_series.build_steps(config, Path("outputs/project"), "TS_X"))
+    assert "--pytom-rng-seed" not in unset["pick-particles"]
+
+    config["pick"]["rng_seed"] = 7
+    assert run_series.unknown_keys(config) == []
+    _assert_valid_commands(config, "rng_seed=7")
+    steps = dict(run_series.build_steps(config, Path("outputs/project"), "TS_X"))
+    command = steps["pick-particles"]
+    assert command[command.index("--pytom-rng-seed") + 1] == "7"

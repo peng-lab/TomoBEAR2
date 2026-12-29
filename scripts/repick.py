@@ -44,7 +44,6 @@ Disposable, like the rest of scripts/.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import sys
@@ -117,13 +116,8 @@ def search_differences(first: Artifact, second: Artifact,
             second.parameters.get("pytom_job_json_path")]
     if not all(isinstance(job, str) and Path(job).is_file() for job in jobs):
         return None
-    paths = [Path(str(job)) for job in jobs]
-    lines = null_decoys.job_differences(*paths, names=names)
-    settings = [json.loads(path.read_text()) for path in paths]
-    if not any(setting.get("random_phase_correction") for setting in settings):
-        # pytom draws a seed for every search and uses it for random-phase correction only.
-        lines = [line for line in lines if not line.startswith("rng_seed:")]
-    return lines
+    # Seeds count only where a search corrected for random phases (job_differences).
+    return null_decoys.job_differences(*(Path(str(job)) for job in jobs), names=names)
 
 
 @dataclass
