@@ -1157,3 +1157,19 @@ Tests: tests/test_dashboard_workspace.py (22; 15 of 15 mutants caught, one of th
 after its test was made stricter) and one of `show_tilts.py --json`. The page's
 JavaScript has no tests of its own: it was looked at in a browser, where a table that
 was missing on every project page was found late.
+
+### 29 December 2026: a login past its time limit
+
+On max the chat said "signed in, enterprise plan" above "this login reached its time limit
+and cannot be renewed". `claude auth status --json` (2.1.339) keeps `loggedIn` true; its
+`loginExpiresAt` tells, and the page now reads it and says the login has expired. A refusal
+at a question (`error: authentication_failed` in the stream) changes the line too, at once,
+until another login, an answer that works, or ↻. The refused Claude Code process ends instead
+of waiting with the old login.
+
+Codex the same day (0.175.0, measured on the Mac with a login that is none, in a home of its
+own): a refused sign-in comes as `codexErrorInfo: unauthorized` in the turn, or as an error of
+`account/read`, once, and after it as no account. A running app-server never sees a login made
+after it started, so ↻ could not help before the server was restarted: the page now starts
+app-server again when `auth.json` has changed (its time and size; it is not read) and the last
+status or turn had no working sign-in.

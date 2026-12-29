@@ -81,6 +81,14 @@ def answer(first):
     if mode == "apikey":
         time.sleep(30)
         sys.exit(0)
+    if mode == "refused" and not os.path.exists(os.environ["FAKE_CALLS"] + ".login"):
+        # Claude Code 2.1.339 with a token that is none (the Mac, 29 December 2026).
+        said = "Failed to authenticate: this login reached its time limit and cannot be renewed."
+        say({"type": "assistant", "error": "authentication_failed", "message": {
+             "model": "<synthetic>", "content": [{"type": "text", "text": said}]}})
+        say({"type": "result", "subtype": "success", "is_error": True, "result": said,
+             "session_id": session})
+        return
     say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1",
          "name": "Bash", "input": {"command": "python3 scripts/show_project.py lane.toml"}}]}})
     say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
@@ -161,6 +169,14 @@ def trusted():
 waiting = {}
 asking = {}
 turns = 0
+# auth.json is read once, as the process starts (codex 0.175.0, 29 December 2026).
+REFUSED = "Your access token could not be refreshed. Please log out and sign in again."
+login = "ok"
+if mode == "login":
+    try:
+        login = open(f"{home}/auth.json").read()
+    except OSError:
+        login = "none"
 def finish(base, pieces):
     for piece in pieces:
         send({"method": "item/agentMessage/delta", "params": {**base, "itemId": "m1",
@@ -191,6 +207,11 @@ for line in sys.stdin:
     number, params = message.get("id"), message.get("params") or {}
     if method == "initialize":
         send({"id": number, "result": {"codexHome": home}})
+    elif method == "account/read" and login == "none":
+        send({"id": number, "result": {"account": None, "requiresOpenaiAuth": True}})
+    elif method == "account/read" and login == "expired":
+        send({"id": number, "error": {"code": -32603, "message": REFUSED}})
+        login = "none"  # as codex 0.175.0: said once, then no account
     elif method == "account/read":
         send({"id": number, "result": {"account": {"type": "chatgpt", "planType": "plus",
                                                    "email": "someone@example.org"}}})
@@ -226,6 +247,12 @@ for line in sys.stdin:
             send({"method": "hook/completed", "params": {**base, "run": {
                 "eventName": "preToolUse", "status": "completed", "entries": []}}})
         send({"id": number, "result": {"turn": {"id": turn}}})
+        if login == "revoked":
+            error = {"message": REFUSED, "codexErrorInfo": "unauthorized"}
+            send({"method": "error", "params": {**base, "error": error, "willRetry": False}})
+            send({"method": "turn/completed", "params": {"threadId": thread, "turn": {
+                "id": turn, "status": "failed", "error": error}}})
+            continue
         send({"method": "item/started", "params": {**base, "startedAtMs": 0, "item": {
             "type": "commandExecution", "id": "c1", "command": "ls configs/lanes"}}})
         if mode == "approval":
@@ -501,6 +528,121 @@ def test_closing_the_client_ends_each_chats_claude(tmp_path: Path) -> None:
         _finished(chat)
     service.clients["claude"].close()
     assert all(_ended(calls, call["pid"]) for call in _calls(calls))
+
+
+def _signed_in(tmp_path: Path, expires: str | None) -> None:
+    """A `claude` first on the clients' PATH whose `auth status` is signed in, until then."""
+
+    program = tmp_path / "bin" / "claude"
+    program.parent.mkdir(exist_ok=True)
+    status = {"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "enterprise",
+              "loginExpiresAt": expires}
+    program.write_text(f"#!/bin/sh\ncat <<'END'\n{json.dumps(status)}\nEND\n")
+    program.chmod(0o755)
+
+
+def _with_status(tmp_path: Path, mode: str, expires: str | None) -> tuple[ChatService, Path]:
+    service, calls = _claude(tmp_path, mode)
+    _signed_in(tmp_path, expires)
+    client = service.clients["claude"]
+    inner = client.environment
+    client.environment = lambda: {**inner(), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    return service, calls
+
+
+@pytest.mark.parametrize(("expires", "signed_in"), [
+    ("2026-12-20T09:15:00.000Z", False), ("2999-01-04T12:59:17.962Z", True),
+    (None, True), ("soon", True)])
+def test_a_login_past_its_time_limit_is_not_signed_in(tmp_path: Path, expires: str | None,
+                                                      signed_in: bool) -> None:
+    # On max, 29 December 2026: "signed in, enterprise plan" above "this login reached its
+    # time limit"; `claude auth status` goes on saying loggedIn.
+    service, _ = _with_status(tmp_path, "ok", expires)
+    status = service.providers()[0]
+    assert status["signed_in"] is signed_in
+    if signed_in:
+        assert status["detail"] == "signed in, enterprise plan"
+    else:
+        assert "has expired" in status["detail"] and "20 December 2026" in status["detail"]
+        assert "claude auth login" in status["sign_in"]
+
+
+@pytest.mark.parametrize("asked_before", [True, False])
+def test_a_refused_sign_in_is_said_until_another_login(tmp_path: Path,
+                                                       asked_before: bool) -> None:
+    service, calls = _with_status(tmp_path, "refused", None)
+    if asked_before:
+        assert service.providers()[0]["signed_in"] is True
+    chat, _ = service.ask(None, "claude", "Where is TS_01?", "")
+    events = _finished(chat)
+    assert events[-1]["state"] == "failed"
+    assert "reached its time limit" in events[-2]["text"]
+    for _ in range(2):  # and after the status is asked again
+        status = service.providers()[0]
+        assert status["signed_in"] is False and "refused" in status["detail"]
+        service._status.clear()
+    assert _ended(calls, _calls(calls)[0]["pid"])  # it does not wait with the old login
+    # Another login, seen without the person pressing anything.
+    _signed_in(tmp_path, "2999-01-04T12:59:17.962Z")
+    calls.with_name(calls.name + ".login").touch()
+    service._status.clear()
+    assert service.providers()[0]["signed_in"] is True
+    service.ask(chat.id, "claude", "Where is TS_01?", "")
+    assert _finished(chat)[-1]["state"] == "done"
+
+
+def _starts(log: Path) -> int:
+    return sum(message.get("method") == "initialize" for message in _sent(log))
+
+
+@pytest.mark.parametrize("before", ["none", "expired"])
+def test_codex_sees_a_login_made_while_it_runs(tmp_path: Path, codex_home: Path,
+                                               before: str) -> None:
+    if before != "none":
+        (codex_home / "auth.json").write_text(before)
+    service, _, log = _codex(tmp_path, codex_home, "login")
+    codex = service.providers(fresh=True)[1]
+    assert codex["signed_in"] is False
+    if before == "expired":
+        assert codex["detail"].startswith("Codex cannot use its sign-in: Your access token")
+    assert service.providers(fresh=True)[1]["signed_in"] is False
+    assert _starts(log) == 1  # the same login: nothing to start again for
+    (codex_home / "auth.json").write_text("a new login")
+    assert service.providers(fresh=True)[1]["signed_in"] is True
+    assert _starts(log) == 2
+    chat, _ = service.ask(None, "codex", "Where is TS_01?", "")
+    assert _finished(chat)[-1]["state"] == "done"
+    # A token Codex renews itself changes the file too: a working one is not restarted.
+    (codex_home / "auth.json").write_text("the same login, its token renewed")
+    assert service.providers(fresh=True)[1]["signed_in"] is True
+    assert _starts(log) == 2
+
+
+def test_a_sign_in_codex_refuses_at_a_question_is_said_until_another_login(
+        tmp_path: Path, codex_home: Path) -> None:
+    (codex_home / "auth.json").write_text("revoked")
+    service, _, log = _codex(tmp_path, codex_home, "login")
+    assert service.providers()[1]["signed_in"] is True
+    chat, _ = service.ask(None, "codex", "Where is TS_01?", "")
+    events = _finished(chat)
+    assert events[-1]["state"] == "failed" and "could not be refreshed" in events[-2]["text"]
+    codex = service.providers()[1]
+    assert codex["signed_in"] is False and "Codex's sign-in was refused" in codex["detail"]
+    assert "scripts/assistant --codex --login" in codex["sign_in"]
+    (codex_home / "auth.json").write_text("a new login")
+    service._status.clear()
+    assert service.providers()[1]["signed_in"] is True and _starts(log) == 2
+    service.ask(chat.id, "codex", "Where is TS_01?", "")  # the same thread, resumed
+    assert _finished(chat)[-1]["state"] == "done"
+    assert "thread/resume" in [message.get("method") for message in _sent(log)]
+
+
+def test_the_persons_own_check_lets_a_refused_login_be_tried_again(tmp_path: Path) -> None:
+    service, _ = _with_status(tmp_path, "refused", None)
+    chat, _ = service.ask(None, "claude", "Where is TS_01?", "")
+    _finished(chat)
+    assert service.providers()[0]["signed_in"] is False
+    assert service.providers(fresh=True)[0]["signed_in"] is True
 
 
 def test_claude_with_an_api_key_is_stopped_before_it_answers(tmp_path: Path) -> None:

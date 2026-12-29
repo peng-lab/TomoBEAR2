@@ -197,6 +197,7 @@ async function read(response) {
   const decoder = new TextDecoder();
   let held = "";
   let ended = false;
+  let broke = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -209,7 +210,7 @@ async function read(response) {
         if (!line) continue;
         const event = JSON.parse(line);
         apply(event);
-        if (event.type === "end") ended = true;
+        if (event.type === "end") { ended = true; broke = event.state === "failed"; }
       }
     }
   } catch (error) {
@@ -223,6 +224,7 @@ async function read(response) {
   }
   setRunning(false);
   loadChats();
+  if (broke) loadProviders(); // the sign-in may be what failed: the line above says so then
 }
 
 function failed(text) {

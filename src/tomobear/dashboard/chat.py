@@ -73,6 +73,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -84,9 +85,9 @@ PROVIDERS = ("claude", "codex")
 LABELS = {"claude": "Claude Code", "codex": "Codex"}
 SIGN_IN = {
     "claude": "In a terminal on the cluster, run `claude auth login` and sign in with "
-              "your Claude account (Pro, Max, Team or Enterprise), then reload this page.",
+              "your Claude account (Pro, Max, Team or Enterprise), then press ↻ above.",
     "codex": "In a terminal on the cluster, in the clone, run `scripts/assistant --codex "
-             "--login` and sign in with your ChatGPT account, then reload this page.",
+             "--login` and sign in with your ChatGPT account, then press ↻ above.",
 }
 
 GUARD_COMMAND = 'python3 "$TOMOBEAR_ASSISTANT_REPO/assistant/guard.py"'
@@ -109,6 +110,10 @@ class ChatError(RuntimeError):
     """Said to the person in the chat, as it is."""
 
 
+class SignInRefused(ChatError):
+    """The client's service did not take the sign-in the client says it has."""
+
+
 def client_environment(base: dict[str, str] | None = None,
                        home: Path | None = None) -> dict[str, str]:
     """The server's environment without API keys, with ~/.local/bin last on PATH: both
@@ -123,6 +128,19 @@ def client_environment(base: dict[str, str] | None = None,
         parts.append(str(local))
     environment["PATH"] = os.pathsep.join(parts)
     return environment
+
+
+def _login_ended(data: dict[str, Any]) -> datetime | None:
+    """When the login of `claude auth status --json` ended, or None: `loggedIn` stays true
+    for a login past its time limit, which only `loginExpiresAt` tells."""
+
+    try:
+        ends = datetime.fromisoformat(str(data.get("loginExpiresAt")).replace("Z", "+00:00"))
+    except ValueError:  # an older Claude Code, or a login without an end
+        return None
+    if ends.tzinfo is None:
+        ends = ends.replace(tzinfo=UTC)
+    return ends if ends <= datetime.now(UTC) else None
 
 
 def _now() -> str:
@@ -449,9 +467,15 @@ class ClaudeCode:
             return {"signed_in": False,
                     "detail": f"Claude Code is signed in with {data.get('authMethod')}, not a "
                               "Claude subscription; this chat runs on a subscription only."}
+        login = data.get("loginExpiresAt")
+        ended = _login_ended(data)
+        if ended is not None:
+            return {"signed_in": False, "login": login,
+                    "detail": "The Claude Code login has expired "
+                              f"({ended.astimezone():%d %B %Y, %H:%M})."}
         plan = data.get("subscriptionType")
         return {"signed_in": True, "detail": f"signed in, {plan} plan" if plan else "signed in",
-                "plan": plan}
+                "plan": plan, "login": login}
 
     def run(self, chat: Chat, prompt: str, store: ChatStore) -> str:
         question = {"type": "user", "session_id": "", "parent_tool_use_id": None,
@@ -464,6 +488,7 @@ class ClaudeCode:
             claude = self._start(chat)
             claude.stdin.send(question)
         result: dict[str, Any] | None = None
+        refused = False
         try:
             for line in claude.process.stdout or ():
                 if not line.strip():
@@ -473,10 +498,15 @@ class ClaudeCode:
                 except ValueError:
                     continue
                 result = self._event(chat, event, store, claude.process, claude.stdin) or result
+                # As Claude Code 2.1.339 says it (measured with a token that is none).
+                refused = refused or (event.get("type") == "assistant"
+                                      and event.get("error") == "authentication_failed")
                 if event.get("type") == "result":
                     break  # answered: it waits for the chat's next question
         finally:
-            if result is not None and not chat.stopping and claude.alive():
+            refused = refused and bool(result and result.get("is_error"))
+            # One whose sign-in was refused ends: the next question starts with the new one.
+            if result is not None and not refused and not chat.stopping and claude.alive():
                 self._keep(claude)
             else:
                 self._forget(chat, claude)
@@ -488,7 +518,8 @@ class ClaudeCode:
                             + (f": {' '.join(claude.errors)}" if claude.errors else
                                f" (exit {claude.process.returncode})"))
         if result.get("is_error"):
-            raise ChatError(_first_lines(result.get("result") or result.get("subtype")))
+            raise (SignInRefused if refused else ChatError)(
+                _first_lines(result.get("result") or result.get("subtype")))
         return "done"
 
     # -- the chats' processes --
@@ -664,6 +695,12 @@ class ClaudeCode:
             threading.Thread(target=self._signal, args=(claude.process,), daemon=True).start()
 
 
+def _unauthorized(error: Any) -> bool:
+    """Whether a turn's error is Codex's sign-in refused (`codexErrorInfo`)."""
+
+    return isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized"
+
+
 class _Turn:
     def __init__(self, chat: Chat) -> None:
         self.chat = chat
@@ -671,6 +708,7 @@ class _Turn:
         self.done = threading.Event()
         self.status: str | None = None
         self.error: str | None = None
+        self.refused = False
         self.guarded = 0
         """preToolUse hooks that let a call through and whose call has not started yet."""
         self.unguarded = False
@@ -704,8 +742,44 @@ class Codex:
         self._loaded: set[str] = set()
         self._errors: deque[str] = deque(maxlen=30)
         self._stderr: threading.Thread | None = None
+        self._reader: threading.Thread | None = None
+        self._login: tuple[int, int] | None = None
+        """The home's auth.json as the running app-server found it."""
+        self._signed_out = False
+        """A status or a turn of the running app-server had no working sign-in. Not undone by
+        a status alone: it can say signed in with a login that was refused at a question."""
 
     # -- the process --
+
+    def _login_file(self) -> tuple[int, int] | None:
+        """When auth.json was written and its size: another login changes it. Not read."""
+
+        try:
+            found = (self.home / "auth.json").stat() if self.home else None
+        except OSError:
+            return None
+        return (found.st_mtime_ns, found.st_size) if found else None
+
+    def _end_with_old_login(self) -> None:
+        """End an app-server that has no working sign-in once auth.json has changed: it reads
+        the file only as it starts (codex 0.175.0, measured), so it would never see the
+        person's new login."""
+
+        with self._start_lock:
+            process = self.process
+            if not self._signed_out or process is None or not self._alive() \
+                    or self._login_file() == self._login:
+                return
+            with self._guard:
+                if self._turns or self._pending:
+                    return
+            process.terminate()
+            try:
+                process.wait(STOP_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            if self._reader is not None:
+                self._reader.join(STOP_GRACE_SECONDS)  # it ends what was asked of the old one
 
     def _alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -721,8 +795,9 @@ class Codex:
                                        stderr=subprocess.PIPE, text=True, bufsize=1,
                                        start_new_session=True)
             self.process = process
-            threading.Thread(target=self._read, args=(process,), daemon=True,
-                             name="codex-app-server").start()
+            self._reader = threading.Thread(target=self._read, args=(process,), daemon=True,
+                                            name="codex-app-server")
+            self._reader.start()
             self._stderr = threading.Thread(target=lambda: self._errors.extend(
                 line.rstrip() for line in process.stderr or ()), daemon=True)
             self._stderr.start()
@@ -731,6 +806,8 @@ class Codex:
             self._send({"method": "initialized"})
             home = answer.get("codexHome")
             self.home = Path(home) if home else None
+            self._login = self._login_file()
+            self._signed_out = False
 
     def _send(self, message: dict[str, Any]) -> None:
         process = self.process
@@ -926,12 +1003,14 @@ class Codex:
         elif method == "error":
             error = params.get("error") or {}
             if not params.get("willRetry"):
+                turn.refused = turn.refused or _unauthorized(error)
                 turn.error = turn.error or _first_lines(error.get("message") or error)
         elif method == "turn/completed":
             body = params.get("turn") or {}
             turn.status = body.get("status")
             if body.get("status") == "failed" and body.get("error"):
                 failure = body["error"]
+                turn.refused = turn.refused or _unauthorized(failure)
                 turn.error = turn.error or _first_lines(
                     failure.get("message") if isinstance(failure, dict) else failure)
             turn.done.set()
@@ -939,11 +1018,22 @@ class Codex:
     # -- what the chat calls --
 
     def status(self) -> dict[str, Any]:
+        self._end_with_old_login()
+        answer = self._account()
+        if not answer["signed_in"]:
+            self._signed_out = True
+        return {**answer, "login": self._login_file()}
+
+    def _account(self) -> dict[str, Any]:
         try:
             self._ensure()
             account = self.request("account/read", {"refreshToken": False}, timeout=60)
         except ChatError as exc:
-            return {"signed_in": False, "detail": str(exc)}
+            # With an expired login: "Your access token could not be refreshed. ..."
+            said = str(exc)
+            asked = "Codex refused account/read: "
+            return {"signed_in": False, "detail": f"Codex cannot use its sign-in: "
+                    f"{said.removeprefix(asked)}" if said.startswith(asked) else said}
         except OSError as exc:
             return {"signed_in": False, "detail": f"cannot start Codex: {exc}"}
         found = account.get("account") or {}
@@ -1025,8 +1115,14 @@ class Codex:
             with self._guard:
                 self._turns.pop(thread_id, None)
         if turn.error and not (chat.stopping and turn.status == "interrupted"):
+            if turn.refused:
+                self._signed_out = True
+                raise SignInRefused(turn.error)
             raise ChatError(turn.error)
-        return "stopped" if turn.status == "interrupted" else "done"
+        if turn.status == "interrupted":
+            return "stopped"
+        self._signed_out = False
+        return "done"
 
     def _interrupt(self, turn: _Turn) -> None:
         if turn.id is None or turn.chat.session is None:
@@ -1130,6 +1226,10 @@ def view_note(view: str, *, root: Path, lane: Path | None, project: Path,
 # ---- the chat as the server runs it ------------------------------------------------------
 
 
+_NOT_READ = object()
+"""A refused login whose status nobody had asked for yet: the next status names it."""
+
+
 class ChatService:
     def __init__(self, store: ChatStore, clients: dict[str, Client],
                  describe: Callable[[str], tuple[str, str]]) -> None:
@@ -1137,7 +1237,25 @@ class ChatService:
         self.clients = clients
         self.describe = describe
         self._status: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._refused: dict[str, Any] = {}
+        """The login (its `login` in the status) each client's service last refused."""
         self._status_lock = threading.Lock()
+
+    def _checked(self, name: str, answer: dict[str, Any], fresh: bool) -> dict[str, Any]:
+        """The client's status, unless its service refused that very login: the client can go
+        on saying it is signed in. Until another login, a turn that works, or a person's
+        own check again (`fresh`)."""
+
+        with self._status_lock:
+            if name not in self._refused:
+                return answer
+            if self._refused[name] is _NOT_READ:
+                self._refused[name] = answer.get("login")
+            if fresh or not answer.get("signed_in") or answer.get("login") != self._refused[name]:
+                del self._refused[name]
+                return answer
+        return {**answer, "signed_in": False,
+                "detail": f"{LABELS[name]}'s sign-in was refused at the last question."}
 
     def providers(self, fresh: bool = False) -> list[dict[str, Any]]:
         answers = []
@@ -1154,7 +1272,7 @@ class ChatService:
                     answer = client.status()
                 except Exception as exc:  # noqa: BLE001 - one client's failure leaves the other
                     answer = {"signed_in": False, "detail": f"{type(exc).__name__}: {exc}"}
-                known = (time.monotonic(), answer)
+                known = (time.monotonic(), self._checked(name, answer, fresh))
                 with self._status_lock:
                     self._status[name] = known
             answers.append({"name": name, "label": LABELS[name], "sign_in": SIGN_IN[name],
@@ -1190,11 +1308,22 @@ class ChatService:
                          name=f"chat-{chat.id}").start()
         return chat, question["n"]
 
+    def _refuse(self, name: str) -> None:
+        with self._status_lock:
+            known = self._status.pop(name, None)  # asked anew by the page after the turn
+            self._refused[name] = known[1].get("login") if known else _NOT_READ
+
     def _turn(self, chat: Chat, prompt: str) -> None:
         began = chat.began if chat.began is not None else time.monotonic()
         state = "failed"
         try:
             state = self.clients[chat.provider].run(chat, prompt, self.store)
+            if state == "done":
+                with self._status_lock:
+                    self._refused.pop(chat.provider, None)
+        except SignInRefused as exc:
+            self._refuse(chat.provider)
+            chat.emit("error", text=str(exc))
         except ChatError as exc:
             chat.emit("error", text=str(exc))
         except Exception as exc:  # noqa: BLE001 - said in the chat, the server goes on
