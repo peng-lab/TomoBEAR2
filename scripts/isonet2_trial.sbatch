@@ -75,6 +75,12 @@ echo "isonet.py:     $ISONET"
 echo "its python:    $INTERPRETER -> $($INTERPRETER -c 'import sys; print(sys.executable)')"
 $INTERPRETER -c 'import torch; print("its torch:    ", torch.__version__, "cuda", torch.cuda.is_available())'
 nvidia-smi -L
+# A node whose card nvidia-smi lists while torch cannot open it (maxg21, job
+# 4258612: "CUDA unknown error") would make the halves and then fail in refine.
+$INTERPRETER -c 'import sys, torch; sys.exit(not torch.cuda.is_available())' || {
+    echo "IsoNet2's torch sees no GPU on $(hostname -s); submit again with --exclude=$(hostname -s)" >&2
+    exit 1
+}
 
 if [[ -n "${AGAINST:-}" ]]; then
     "$PY" - "$PROJECT/artifacts.json" "isonet2_model:$AGAINST" <<'EOF' || exit 1
