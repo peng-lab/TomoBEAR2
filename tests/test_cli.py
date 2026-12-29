@@ -1561,6 +1561,68 @@ def test_pick_particles_takes_the_template_of_the_label_it_is_told(
     assert "selects a registered template" in " ".join(refused.output.split())
 
 
+def test_a_masked_search_in_another_lanes_tomogram_takes_that_lanes_membranes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """gag5-bin8-n6000 searches gag5-bin8's tomograms inside gag5-bin8's membranes:
+    read by --variant, the tomograms' label, while its picks carry --output-variant,
+    under which nothing is segmented."""
+    tomogram_path = tmp_path / "tomogram.zarr"
+    zarr.save(tomogram_path, np.ones((2, 3, 4), dtype=np.float32))
+    registry_path = tmp_path / "artifacts.json"
+    registry = ArtifactRegistry.empty()
+    tomogram = Artifact(
+        id="TS_TEST:tomogram:imod:bin8", variant="bin8", kind=ArtifactKind.TOMOGRAM,
+        path=tomogram_path, shape=(2, 3, 4), dtype="float32", axis_order=AxisOrder.ZYX,
+        pixel_spacing_angstrom=13.5,
+        parameters={"tilt_series_id": "TS_TEST", "tomogram_branch": "full"},
+    )
+    registry.add(tomogram)
+    for label in ("bin8", "other"):
+        registry.add(Artifact(
+            id=f"TS_TEST:segmentation:full:membrain-seg:{label}", variant=label,
+            kind=ArtifactKind.SEGMENTATION, path=tmp_path / f"membranes-{label}.zarr",
+            parent_ids=[tomogram.id], parameters={"tilt_series_id": "TS_TEST"},
+        ))
+    template = Artifact(
+        id="TS_TEST:template:pytom:bin8-n6000", variant="bin8-n6000",
+        kind=ArtifactKind.TEMPLATE, path=tmp_path / "template.mrc",
+        parameters={"tilt_series_id": "TS_TEST"},
+    )
+    registry.add(template)
+    registry.add(Artifact(
+        id="TS_TEST:template_mask:pytom:bin8-n6000", variant="bin8-n6000",
+        kind=ArtifactKind.TEMPLATE_MASK, path=tmp_path / "mask.mrc",
+        parameters={"tilt_series_id": "TS_TEST", "template_id": template.id},
+    ))
+    registry.write(registry_path)
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(_manifest(tmp_path / "movie.mrc").model_dump_json())
+    handed: list[list[str]] = []
+
+    class StopAtTheBackend:
+        name = "pytom-match-pick"
+
+        def pick(self, tomogram, manifest, context, supporting_artifacts=()):
+            handed.append([artifact.id for artifact in supporting_artifacts])
+            raise RuntimeError("stop once the backend has its inputs")
+
+    monkeypatch.setattr(cli, "_picking_backend", lambda name: StopAtTheBackend())
+    result = CliRunner().invoke(cli.app, [
+        "pick-particles", "--manifest", str(manifest_path), "--registry", str(registry_path),
+        "--out", str(tmp_path / "outputs"), "--pytom-particle-diameter", "130",
+        "--pytom-low-pass", "20", "--no-pytom-ctf-weighting", "--use-segmentation-mask",
+        "--segmentation-mask-dilation-px", "40", "--device", "cuda", "--variant", "bin8",
+        "--output-variant", "bin8-n6000", "--template-variant", "bin8-n6000",
+    ])
+    assert isinstance(result.exception, RuntimeError), result.output
+
+    [supporting] = handed
+    assert "TS_TEST:segmentation:full:membrain-seg:bin8" in supporting
+    assert "TS_TEST:segmentation:full:membrain-seg:other" not in supporting
+
+
 def _manifest(movie_path: Path) -> TiltSeriesManifest:
     return _manifest_from_movies([(movie_path, 0, 0.0)])
 
