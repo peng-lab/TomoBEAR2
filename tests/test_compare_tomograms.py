@@ -146,7 +146,7 @@ def test_a_volume_alike_at_every_depth_is_uncertain_in_depth_and_hand() -> None:
     comparison = compare_tomograms.Comparison(
         label="other",
         ours_id="TS_01:tomogram:fine:bin4",
-        other_path=Path("other.mrc"),
+        other_name="other.mrc",
         voxel_angstrom=VOXEL,
         plane=plane,
         depths=depths,
@@ -260,6 +260,93 @@ def test_an_mrc_stands_in_for_the_pipeline_tomogram(tmp_path: Path, capsys) -> N
     status = compare_tomograms.main(["--out", str(out), "--pair", f"{rebuilt}={authors}"])
     assert status == 1
     assert "records no voxel size" in capsys.readouterr().err
+
+
+def _register(registry: ArtifactRegistry, artifact_id: str, kind: ArtifactKind, volume, path: Path):
+    zarr.save(path, volume)
+    registry.add(
+        Artifact(
+            id=artifact_id,
+            kind=kind,
+            path=path,
+            shape=tuple(volume.shape),
+            dtype=str(volume.dtype),
+            axis_order=AxisOrder.ZYX,
+            pixel_spacing_angstrom=VOXEL,
+            parameters={"tilt_series_id": "TS_01"},
+        )
+    )
+
+
+def test_a_restored_tomogram_faces_the_tomogram_it_was_made_from(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """Registry ids on both sides: restoration keeps the frame, so the match finds
+    no turn, no shift and no turn-over; a restored volume left upside down is caught."""
+
+    ours, _ = _pair(2, 0, False, 0, 0, False, False)
+    rng = np.random.default_rng(5)
+    restored = (ours + 0.3 * ours.std() * rng.standard_normal(ours.shape)).astype(np.float32)
+    registry = ArtifactRegistry.empty()
+    fine, denoised = "TS_01:tomogram:fine:bin4", "TS_01:tomogram:full:isonet2:n2n:bin4"
+    _register(registry, fine, ArtifactKind.TOMOGRAM, ours, tmp_path / "fine.zarr")
+    _register(registry, denoised, ArtifactKind.DENOISED_TOMOGRAM, restored, tmp_path / "n2n.zarr")
+    flipped = "TS_01:tomogram:full:isonet2:flipped:bin4"
+    _register(
+        registry,
+        flipped,
+        ArtifactKind.DENOISED_TOMOGRAM,
+        restored[::-1].copy(),
+        tmp_path / "f.zarr",
+    )
+    registry_path = tmp_path / "artifacts.json"
+    registry.write(registry_path)
+    out = tmp_path / "restored.pdf"
+    titles: list[str] = []
+    drawn = compare_tomograms._draw
+    monkeypatch.setattr(
+        compare_tomograms,
+        "_draw",
+        lambda axes, image, limits, title: (
+            titles.append(title),
+            drawn(axes, image, limits, title),
+        ),
+    )
+    argv = ["--registry", str(registry_path), "--out", str(out), "--label", "n2n"]
+
+    status = compare_tomograms.main(
+        [*argv, "--ours-label", "before", "--pair", f"{fine}={denoised}"]
+    )
+
+    assert status == 0
+    printed = capsys.readouterr().out
+    assert f"other: {denoised}" in printed
+    assert "not turned, shifted by (0, 0)" in printed
+    assert "depth offset (other - this): +0 voxels" in printed
+    assert "the two have the same hand" in printed
+    assert "upside down" not in printed
+    assert titles[0].startswith("before · z = ") and titles[3].startswith("n2n · z = ")
+    assert titles[6] == "before · XZ through the middle"
+
+    # Turned over in z by mistake: the page says so.
+    status = compare_tomograms.main([*argv, "--pair", f"{fine}={flipped}"])
+    assert status == 0
+    assert "upside down" in capsys.readouterr().out
+    assert titles[9].startswith("this pipeline · z = ")
+
+    # An id the registry lacks, on the right, lists the series' volumes, restored ones too.
+    status = compare_tomograms.main([*argv, "--pair", f"{fine}=TS_01:tomogram:full:isonet2:x:bin4"])
+    assert status == 1
+    assert f"tomograms of TS_01: {fine}, {flipped}, {denoised}" in capsys.readouterr().err
+
+    # A registry id on the right needs the registry too.
+    authors = tmp_path / "1680.rec"
+    with mrcfile.new(authors) as mrc:
+        mrc.set_data(ours)
+        mrc.voxel_size = VOXEL
+    with pytest.raises(SystemExit):
+        compare_tomograms.main(["--out", str(out), "--pair", f"{authors}={denoised}"])
+    assert "needs --registry" in capsys.readouterr().err
 
 
 def test_shifts_found_on_reduced_images_are_given_in_voxels(monkeypatch) -> None:

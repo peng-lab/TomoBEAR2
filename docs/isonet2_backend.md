@@ -330,6 +330,49 @@ their radial filter (ours is 0.35, 0.05) and how they binned. P35 was taken
 close to focus (about 1.5 µm), which lowers its contrast in both pipelines
 alike.
 
+## The first n2n run: six chlamy-mito series at bin4 (2026-12-29)
+
+Job 4258653 (code d1ad5f6) ran on max025, on one A40, with name `n2n-mito-bin4`.
+The settings were method `isonet2-n2n`, mw_weight 20, cube 96, 100
+subtomograms per tomogram (as the paper's 1500 over 15 tomograms; 600 in
+all), 50 epochs and a save interval of 10. IsoNet2 trained in float16,
+since n2n casts to float32 before its CTF filter. An earlier attempt (job
+4258612) had made the half tomograms of all six series, 40 to 77 s each, and
+then died in refine on maxg21. There torch could not open the card that
+`nvidia-smi` listed ("CUDA unknown error"). The trial job now stops on such a
+node before doing anything.
+
+- Training took 7092 s (1 h 58 min). The earlier estimate was 2.5 to 5 h.
+- Restoring took 285 to 316 s per series, both halves predicted. Restoration
+  QC passed on all six.
+- The STAR gave IsoNet2 the following defocus values: P6 3.39 µm, P17 2.93,
+  P8 2.45, P17/2022 1.99, P15/2022 1.64 and P35 1.53.
+
+The wedge readout, as log power relative to 'both' in 0.05 to 0.2
+cycles/voxel:
+
+| series | recorded | missing | neither |
+|---|---|---|---|
+| P6 | −0.12 | +1.95 | +3.24 |
+| P8 | −0.19 | +0.89 | +3.08 |
+| P17 | −0.33 | +1.80 | +2.96 |
+| P35 | too symmetric to tell the sides | | +2.91 |
+| P15/2022 | −0.03 | +1.82 | +3.04 |
+| P17/2022 | −0.28 | +1.44 | +3.16 |
+
+The 10-epoch trial on P6 in method `isonet2` raised 'missing' by only 0.05.
+Here it rose by 0.9 to 1.95. The readout cannot say how much of that rise is
+wedge filling. Every power is relative to 'both', and n2n also takes the noise
+out of 'both'. So a missing wedge left as empty as before would still rise
+against it. 'recorded', which holds data and noise as 'both' does, moved
+little.
+
+Not yet looked at by eye. `compare_tomograms.py` now takes a registry id on
+either side of a pair. So a restored tomogram can be drawn beside the
+tomogram it was made from (`--ours-label` for the left side). The match is
+also a check: restore-tomogram turns IsoNet2's input over in z and back, so
+it should find the two volumes not turned, not shifted and not turned over.
+
 ## Not done
 
 - Extraction and averaging should refuse a `denoised_tomogram`, since a
@@ -337,4 +380,3 @@ alike.
   today they take a denoised volume only when it is passed explicitly.
 - Masks (`make_mask`) are not wired yet, so the paper's second refine (mask,
   mw_weight 200, cube 128) cannot be run as published.
-- `isonet2-n2n` has not run on max yet.

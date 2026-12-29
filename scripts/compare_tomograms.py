@@ -38,9 +38,15 @@ The other volume is matched to this pipeline's, not resampled:
 Both are drawn as the report draws a tomogram (tomobear.reports.imaging): a
 10 nm slab, smoothed by one voxel, each volume on its own grey scale.
 
-The left side of a pair may also be an MRC, (z, y, x) like this pipeline's
-tomograms: one that scripts/dose_filter_check.py rebuilt from a tomogram's
-own stack, for example. It is drawn as this pipeline's.
+Either side of a pair may be an MRC or a volume the registry holds, a
+tomogram or a restored tomogram, given by its id. An MRC on the left has to be
+(z, y, x) like this pipeline's tomograms: one that scripts/dose_filter_check.py
+rebuilt from a tomogram's own stack, for example. A restored tomogram on the
+right of the tomogram it was made from shows what restoration changed, and the
+match is then a check of its own: restore-tomogram turns IsoNet2's input over
+in z and back, so it should find the two volumes not turned, not shifted and
+not turned over. `--ours-label` names the left volumes on the page, `--label`
+the right ones.
 
 Writes only the PDF. Nothing is registered.
 """
@@ -297,11 +303,12 @@ def match_depths(
 class Comparison:
     label: str
     ours_id: str
-    other_path: Path
+    other_name: str
     voxel_angstrom: float
     plane: PlaneMatch
     depths: DepthMatch
     header_labels: tuple[str, ...]
+    ours_label: str = "this pipeline"
 
 
 def mirror_image(plane: PlaneMatch, depths: DepthMatch) -> bool:
@@ -393,13 +400,13 @@ def _pages(comparisons: list[tuple[Comparison, Any, Any]], out: Path) -> None:
             figure.suptitle(comparison.ours_id, x=0.02, ha="left", fontsize=12, weight="bold")
             grid = figure.add_gridspec(3, 3, height_ratios=(1, 1, 0.75), hspace=0.35)
             for column, (image, z) in enumerate(zip(images.ours, depths.ours, strict=True)):
-                title = f"this pipeline · z = {z * nm:.0f} nm"
+                title = f"{comparison.ours_label} · z = {z * nm:.0f} nm"
                 _draw(figure.add_subplot(grid[0, column]), image, ours_range, title)
             rows = zip(images.other, depths.other, depths.scores, strict=True)
             for column, (image, z, score) in enumerate(rows):
                 title = f"{comparison.label} · z = {z * nm:.0f} nm (r {score:.2f})"
                 _draw(figure.add_subplot(grid[1, column]), image, other_range, title)
-            title = "this pipeline · XZ through the middle"
+            title = f"{comparison.ours_label} · XZ through the middle"
             _draw(figure.add_subplot(grid[2, 0]), images.ours_side, ours_range, title)
             title = f"{comparison.label} · XZ at the same y"
             _draw(figure.add_subplot(grid[2, 1]), images.other_side, other_range, title)
@@ -434,7 +441,7 @@ def _draw(axes: Any, image: np.ndarray, limits: tuple[float, float], title: str)
 def _caption(comparison: Comparison) -> str:
     plane, depths = comparison.plane, comparison.depths
     lines = [
-        f"other: {comparison.other_path.name}",
+        f"other: {comparison.other_name}",
         f"in plane: {plane.describe()}",
     ]
     if not plane.certain:
@@ -463,85 +470,105 @@ def _caption(comparison: Comparison) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--registry", type=Path, help="needed for tomogram ids")
-    parser.add_argument(
-        "--pair",
-        action="append",
-        required=True,
-        help="'<tomogram id or MRC>=<MRC path>': a pipeline tomogram and the other reconstruction",
-    )
-    parser.add_argument("--label", default="other", help="what the other volumes are")
-    parser.add_argument("--out", type=Path, required=True, help="PDF to write")
-    args = parser.parse_args(argv)
+class _Refused(Exception):
+    """A side of a pair that cannot be drawn; the message says why."""
+
+
+def _open_volume(
+    text: str, registry: Any, registry_path: Path | None
+) -> tuple[Any, float, tuple[str, ...], str]:
+    """A pair's side: the volume, its voxel in angstrom, its MRC labels and its name.
+
+    An existing file is read as an MRC; anything else is a registry id. The
+    caller has made sure a registry is there for an id.
+    """
 
     import mrcfile
     import zarr
 
-    from tomobear.artifacts import ArtifactRegistry
     from tomobear.models import ArtifactKind
+
+    if Path(text).is_file():
+        handle = mrcfile.mmap(Path(text), mode="r", permissive=True)
+        voxel = float(handle.voxel_size.x)
+        if voxel <= 0:
+            raise _Refused(f"{text} records no voxel size")
+        labels = tuple(
+            label.decode("ascii", "replace").strip()
+            for label in handle.header.label[: int(handle.header.nlabl)]
+        )
+        return handle.data, voxel, labels, Path(text).name
+    try:
+        artifact = registry.get(text)
+    except KeyError:
+        series = text.split(":", 1)[0]
+        known = sorted(
+            volume.id
+            for kind in (ArtifactKind.TOMOGRAM, ArtifactKind.DENOISED_TOMOGRAM)
+            for volume in registry.by_kind(kind)
+            if volume.id.startswith(f"{series}:")
+        )
+        raise _Refused(
+            f"no {text} in {registry_path}; tomograms of {series}: " + (", ".join(known) or "none")
+        ) from None
+    if artifact.pixel_spacing_angstrom is None:
+        raise _Refused(f"{text} records no voxel size")
+    return zarr.open(artifact.path, mode="r"), float(artifact.pixel_spacing_angstrom), (), text
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--registry", type=Path, help="needed for registry ids")
+    parser.add_argument(
+        "--pair",
+        action="append",
+        required=True,
+        help="'<id or MRC>=<id or MRC>': a pipeline tomogram and another volume of the series",
+    )
+    parser.add_argument("--label", default="other", help="what the right-hand volumes are")
+    parser.add_argument(
+        "--ours-label", default="this pipeline", help="what the left-hand volumes are"
+    )
+    parser.add_argument("--out", type=Path, required=True, help="PDF to write")
+    args = parser.parse_args(argv)
+
+    from tomobear.artifacts import ArtifactRegistry
 
     registry = ArtifactRegistry.load(args.registry) if args.registry else None
     pages = []
     for pair in args.pair:
         if "=" not in pair:
-            parser.error(f"--pair {pair!r} is not '<tomogram id or MRC>=<MRC path>'")
-        tomogram_id, path_text = pair.split("=", 1)
-        if Path(tomogram_id).is_file():
-            left = mrcfile.mmap(Path(tomogram_id), mode="r", permissive=True)
-            ours = left.data
-            voxel = float(left.voxel_size.x)
-            if voxel <= 0:
-                print(f"{tomogram_id} records no voxel size", file=sys.stderr)
-                return 1
-        elif registry is None:
-            parser.error(f"{tomogram_id!r} is not a file, and a tomogram id needs --registry")
-        else:
-            try:
-                artifact = registry.get(tomogram_id)
-            except KeyError:
-                series = tomogram_id.split(":", 1)[0]
-                known = sorted(
-                    tomogram.id
-                    for tomogram in registry.by_kind(ArtifactKind.TOMOGRAM)
-                    if tomogram.id.startswith(f"{series}:")
-                )
-                print(
-                    f"no {tomogram_id} in {args.registry}; tomograms of {series}: "
-                    + (", ".join(known) or "none"),
-                    file=sys.stderr,
-                )
-                return 1
-            if artifact.pixel_spacing_angstrom is None:
-                print(f"{tomogram_id} records no voxel size", file=sys.stderr)
-                return 1
-            voxel = float(artifact.pixel_spacing_angstrom)
-            ours = cast(Any, zarr.open(artifact.path, mode="r"))
-        handle = mrcfile.mmap(Path(path_text), mode="r", permissive=True)
-        other = handle.data
-        other_voxel = float(handle.voxel_size.x)
+            parser.error(f"--pair {pair!r} is not '<id or MRC>=<id or MRC>'")
+        tomogram_id, other_text = pair.split("=", 1)
+        for side in (tomogram_id, other_text):
+            if registry is None and not Path(side).is_file():
+                parser.error(f"{side!r} is not a file, and a registry id needs --registry")
+        try:
+            ours, voxel, _, _ = _open_volume(tomogram_id, registry, args.registry)
+            other, other_voxel, labels, other_name = _open_volume(
+                other_text, registry, args.registry
+            )
+        except _Refused as refusal:
+            print(refusal, file=sys.stderr)
+            return 1
         if abs(other_voxel - voxel) > 0.01 * voxel:
             print(
-                f"{path_text} has {other_voxel:.3f} A voxels and {tomogram_id} {voxel:.3f} A: "
+                f"{other_text} has {other_voxel:.3f} A voxels and {tomogram_id} {voxel:.3f} A: "
                 "the script does not resample",
                 file=sys.stderr,
             )
             return 1
-        labels = tuple(
-            label.decode("ascii", "replace").strip()
-            for label in handle.header.label[: int(handle.header.nlabl)]
-        )
-        print(f"matching {path_text} to {tomogram_id}")
+        print(f"matching {other_text} to {tomogram_id}")
         plane, depths = compare(ours, other, voxel)
         comparison = Comparison(
             label=args.label,
             ours_id=tomogram_id,
-            other_path=Path(path_text),
+            other_name=other_name,
             voxel_angstrom=voxel,
             plane=plane,
             depths=depths,
             header_labels=labels,
+            ours_label=args.ours_label,
         )
         for line in _caption(comparison).splitlines()[:5]:
             print(f"  {line}")
