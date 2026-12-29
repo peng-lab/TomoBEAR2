@@ -311,12 +311,24 @@ What the tests verified, with the local IMOD:
 - On a dose-symmetric series stored in tilt-angle order, each view was
   weakened by its own prior dose.
 
-Not run on P35 yet.
+Run on P35 on max (2026-12-29):
 
-If the per-slab correlation with the authors' volume rises, that does not by
-itself point to the exposure filter: any low-pass would raise it, because the
-two pipelines disagree most at high frequency. The question is the contrast
-seen on the page.
+- The mdoc gave 30 views of 1.42 to 1.87 e/Å² each, taken after 0 to
+  50.1 e/Å². PriorRecordDose agreed with the running sum of ExposureDose to
+  within 0.01 e/Å².
+- The control matched the registered tomogram at r = 0.996.
+- The dose-filtered volume correlates with the control at r = 0.978, so at
+  bin4 the filter changes little.
+- Against the authors' 1680, the three slabs went from r 0.26, 0.24 and 0.14
+  to 0.27, 0.25 and 0.14. The mean over the slabs went from 0.071 to 0.074.
+- The two pages look the same by eye, and the authors' P35 still has more
+  contrast.
+
+Exposure filtering does not explain the gap, so the pipeline does not get it
+as an option for now. Two things are still unchecked on the authors' side:
+their radial filter (ours is 0.35, 0.05) and how they binned. P35 was taken
+close to focus (about 1.5 µm), which lowers its contrast in both pipelines
+alike.
 
 ## Not done
 
