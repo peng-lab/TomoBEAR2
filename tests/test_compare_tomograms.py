@@ -303,15 +303,18 @@ def test_a_restored_tomogram_faces_the_tomogram_it_was_made_from(
     registry.write(registry_path)
     out = tmp_path / "restored.pdf"
     titles: list[str] = []
+    scales: set[tuple[float, float]] = set()
     drawn = compare_tomograms._draw
     monkeypatch.setattr(
         compare_tomograms,
         "_draw",
         lambda axes, image, limits, title: (
             titles.append(title),
+            scales.add(limits),
             drawn(axes, image, limits, title),
         ),
     )
+    monkeypatch.setattr(compare_tomograms, "grey_scale", lambda images: (-7.0, 7.0))
     argv = ["--registry", str(registry_path), "--out", str(out), "--label", "n2n"]
 
     status = compare_tomograms.main(
@@ -327,6 +330,7 @@ def test_a_restored_tomogram_faces_the_tomogram_it_was_made_from(
     assert "upside down" not in printed
     assert titles[0].startswith("before · z = ") and titles[3].startswith("n2n · z = ")
     assert titles[6] == "before · XZ through the middle"
+    assert scales == {(-7.0, 7.0)}
 
     # Turned over in z by mistake: the page says so.
     status = compare_tomograms.main([*argv, "--pair", f"{fine}={flipped}"])
@@ -347,6 +351,44 @@ def test_a_restored_tomogram_faces_the_tomogram_it_was_made_from(
     with pytest.raises(SystemExit):
         compare_tomograms.main(["--out", str(out), "--pair", f"{authors}={denoised}"])
     assert "needs --registry" in capsys.readouterr().err
+
+
+def test_the_grey_scale_is_the_percentile_one_on_noise() -> None:
+    """On a volume that is mostly noise the scale is the 1-99 percentiles, as it was."""
+
+    rng = np.random.default_rng(11)
+    noise = [rng.normal(3.0, 2.0, (200, 300)) for _ in range(4)]
+
+    low, high = compare_tomograms.grey_scale(noise)
+
+    expected = np.percentile(np.concatenate([image.ravel() for image in noise]), [1, 99])
+    assert low == pytest.approx(expected[0], abs=0.05 * 2.0)
+    assert high == pytest.approx(expected[1], abs=0.05 * 2.0)
+
+
+def test_a_denoised_volume_s_background_sits_mid_grey() -> None:
+    """A narrow background with 3% dense objects far below it: the 1-99 percentiles put
+    the background near white, as on the n2n pages; the grey scale puts it mid-grey,
+    with the dense objects black and a fifth of the scale for the background's spread."""
+
+    rng = np.random.default_rng(12)
+    image = rng.normal(0.0, 0.1, (300, 300))
+    image[rng.random(image.shape) < 0.03] = -5.0
+    holes = image.copy()
+    holes[:3] = np.nan
+
+    def place(value: float, limits: tuple[float, float]) -> float:
+        return (value - limits[0]) / (limits[1] - limits[0])
+
+    old = tuple(np.percentile(image, [1, 99]))
+    new = compare_tomograms.grey_scale([image, holes])
+
+    assert place(0.0, old) > 0.9
+    assert place(0.0, new) == pytest.approx(0.5, abs=0.02)
+    assert place(-5.0, new) < 0
+    assert 4 * 0.1 < new[1] - new[0] < 6 * 0.1
+    assert compare_tomograms.grey_scale([np.full((4, 4), 2.0)]) == (1.5, 2.5)
+    assert compare_tomograms.grey_scale([np.full((4, 4), np.nan)]) == (0.0, 1.0)
 
 
 def test_shifts_found_on_reduced_images_are_given_in_voxels(monkeypatch) -> None:

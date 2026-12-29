@@ -367,11 +367,49 @@ out of 'both'. So a missing wedge left as empty as before would still rise
 against it. 'recorded', which holds data and noise as 'both' does, moved
 little.
 
-Not yet looked at by eye. `compare_tomograms.py` now takes a registry id on
-either side of a pair. So a restored tomogram can be drawn beside the
-tomogram it was made from (`--ours-label` for the left side). The match is
-also a check: restore-tomogram turns IsoNet2's input over in z and back, so
-it should find the two volumes not turned, not shifted and not turned over.
+`compare_tomograms.py` takes a registry id on either side of a pair. So a
+restored tomogram can be drawn beside the tomogram it was made from
+(`--ours-label` for the left side). The match is also a check:
+restore-tomogram turns IsoNet2's input over in z and back, so it should find
+the two volumes not turned, not shifted and not turned over.
+
+### Before and after, by eye (2026-12-29)
+
+`outputs/chlamy/reports/n2n-mito-bin4-before-after.pdf`, each series' fine
+bin4 tomogram beside its n2n volume:
+
+- **Frame.** All six were found not turned, at depth offset +0, with the
+  same hand. The registration, on images reduced by 4, put P8, P15/2022 and
+  P17/2022 4 voxels off in y, one reduced pixel.
+- **Shift at full resolution.** Anna checked on max: projections of the
+  middle half, correlated without reduction. Both volumes are 500 × 1024 ×
+  1024. The shifts in (y, x) were P6 (−2, +1), P8 (−2, +1), P17 (0, 0),
+  P35 (−1, +1), P15/2022 (−1, +1) and P17/2022 (−2, +1), at r 0.08 to 0.22.
+  The 4 voxels were rounding. Whether a shift of 1 to 2 voxels (0.8 to 1.6 nm)
+  is real is open. Five series point the same way, but P17, which matched
+  best, shows none. It would matter only if particles found in one volume
+  were cut from the other.
+- **Noise.** n2n took most of it out. Membranes, cristae and ribosomes stand
+  out where the tomogram before showed them faintly. Membranes are drawn as
+  a dark line beside a light one; that is not explained.
+- **Side views.** The elongation and the streaks along the highest tilts are
+  now visible, not filled: X-shaped streaks in P17/2022, a long diagonal in
+  P17, hatching in P6. This is the paper's first stage only (mw_weight 20).
+  Its second stage, with a mask and mw_weight 200, needs make_mask.
+- **The light grey look was the grey scale.** Four pages (P6, P8, P17, P35)
+  drew the n2n volume in light grey. In the PDF's own pixels, the median grey
+  was 179 to 206 of 255 against 125 to 135 before n2n, and the quartiles
+  spanned 28 to 52 levels against 58 to 65. The scale was the 1-99
+  percentiles of each volume. Denoising narrows the background, while dense
+  objects keep their distance below it and take the 1st percentile. In P8
+  and P35 the darkest 2.5% of the n2n slab lay mostly (76 to 94%) in the
+  outer 8% of the picture. These are dark bands and corners that the
+  tomogram before n2n shows as well, so they are not the network's own. In
+  P6 and P17 ribosomes and membranes spread over the slab. The same panels
+  stretched to the median ± 3 robust standard deviations look as a tomogram
+  should. compare_tomograms.py now draws every volume at its median ± 2.33
+  standard deviations, read from the quartiles. On noise this is the 1-99
+  percentile scale.
 
 ## Not done
 

@@ -36,7 +36,13 @@ The other volume is matched to this pipeline's, not resampled:
   are mirror images of each other, and the page says so.
 
 Both are drawn as the report draws a tomogram (tomobear.reports.imaging): a
-10 nm slab, smoothed by one voxel, each volume on its own grey scale.
+10 nm slab, smoothed by one voxel, each volume on its own grey scale. The
+scale is not the report's 1-99 percentiles but the volume's median plus and
+minus 2.33 standard deviations, the deviation read from the interquartile
+range. For a volume that is mostly noise the two agree. A denoised volume
+has a narrow background and dense objects far below it, which take the 1st
+percentile and leave the background light grey: four of six n2n volumes
+(2026-12-29) had their median at 179 to 206 of 255.
 
 Either side of a pair may be an MRC or a volume the registry holds, a
 tomogram or a restored tomogram, given by its id. An MRC on the left has to be
@@ -69,11 +75,15 @@ TARGET_PX = 256
 DEPTH_FRACTIONS = (0.375, 0.5, 0.625)
 """Depths of the three slabs, as fractions of the pipeline tomogram's thickness."""
 UNCERTAIN_RATIO = 1.5
+"""The best transform must score this many times the next best to count as certain."""
 MIN_DEPTH_OVERLAP = 0.5
 """Depth offsets are tried while the volumes share this fraction of the thinner one's depth."""
 # Characters per caption line: 6 pt monospace in the page's last column.
 CAPTION_WIDTH = 58
-"""The best transform must score this many times the next best to count as certain."""
+GREY_SPREAD = 2.326
+"""Half the grey scale in standard deviations: a normal distribution's 99th percentile."""
+IQR_PER_SD = 1.349
+"""A normal distribution's interquartile range in standard deviations."""
 
 
 @dataclass(frozen=True)
@@ -379,6 +389,23 @@ def pictures(comparison: Comparison, ours: Any, other: Any) -> Pictures:
     )
 
 
+def grey_scale(images: list[np.ndarray]) -> tuple[float, float]:
+    """One grey scale for a volume's pictures: its median, GREY_SPREAD deviations each way.
+
+    The deviation is read from the interquartile range, so the bulk of the
+    volume sets it and the densest objects do not (see the module docstring).
+    """
+
+    values = np.concatenate([image[np.isfinite(image)].ravel() for image in images])
+    if values.size == 0:
+        return 0.0, 1.0
+    q1, median, q3 = np.percentile(values, [25, 50, 75])
+    half = GREY_SPREAD * (q3 - q1) / IQR_PER_SD
+    if half <= 0:
+        half = 0.5
+    return float(median - half), float(median + half)
+
+
 def _pages(comparisons: list[tuple[Comparison, Any, Any]], out: Path) -> None:
     import matplotlib
 
@@ -386,14 +413,12 @@ def _pages(comparisons: list[tuple[Comparison, Any, Any]], out: Path) -> None:
     from matplotlib import pyplot
     from matplotlib.backends.backend_pdf import PdfPages
 
-    from tomobear.reports.imaging import display_range
-
     out.parent.mkdir(parents=True, exist_ok=True)
     with PdfPages(out) as pdf:
         for comparison, ours, other in comparisons:
             images = pictures(comparison, ours, other)
-            ours_range = display_range([*images.ours, images.ours_side])
-            other_range = display_range([*images.other, images.other_side])
+            ours_range = grey_scale([*images.ours, images.ours_side])
+            other_range = grey_scale([*images.other, images.other_side])
             depths = comparison.depths
             nm = comparison.voxel_angstrom / 10.0
             figure = pyplot.figure(figsize=(11.69, 8.27))
@@ -462,7 +487,10 @@ def _caption(comparison: Comparison) -> str:
         f"depth offset (other - this): {depths.offset:+d} voxels; mean correlation "
         f"{depths.score:+.3f} over the slabs, {depths.runner_up:+.3f} turned the other way"
     )
-    lines.append("10 nm slabs, smoothed by 1 voxel; each volume on its own grey scale")
+    lines.append(
+        "10 nm slabs, smoothed by 1 voxel; each volume on its own grey scale, "
+        "its median +- 2.33 SD read from the quartiles"
+    )
     if comparison.header_labels:
         lines.append("the other's MRC labels:")
         # IMOD pads its labels with spaces before the date.
