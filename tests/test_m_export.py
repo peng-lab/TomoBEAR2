@@ -355,6 +355,8 @@ def test_the_commands_give_warp_the_exports_numbers(tmp_path):
     # 2.5 pixels of 4 A are beyond 7 A; defocus 3.05 um, 1 um to either side.
     assert "--range_max 10 --defocus_min 2.05 --defocus_max 4.05" in calls[2]
     assert "--voltage 300 --cs 2.7 --amplitude 0.08" in calls[2]
+    # Warp wants the third number, time, too: with 2x2 fs_ctf stops (max, 29 December 2026).
+    assert "--grid 2x2x1 " in calls[2]
     assert "--diameter 50 --sym C6" in calls[6] and "--angpix_resample 4.5" in calls[6]
     assert "--angpix_coords 4 --angpix_shifts 1" in calls[6]
     assert calls[7].endswith("--iter 0") and "--refine_imagewarp 3x3" in calls[8]

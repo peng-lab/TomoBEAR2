@@ -330,7 +330,7 @@ check_hand() {{
         --output warp_tiltseries.settings --extension "*.tomostar" --angpix {pixel}{exposure} \\
         --tomo_dimensions {size}
     # Each tilt image's defocus on a 2x2 grid, to see on which side of the tilt axis it grows.
-    WarpTools fs_ctf --settings tilts.settings --grid 2x2 --range_max {finest:.4g} \\
+    WarpTools fs_ctf --settings tilts.settings --grid 2x2x1 --range_max {finest:.4g} \\
         --defocus_min {low:.2f} --defocus_max {high:.2f} --voltage {optics.voltage_kv:g} \\
         --cs {optics.spherical_aberration_mm:g} --amplitude {optics.amplitude_contrast:g}
     WarpTools ts_defocus_hand --settings warp_tiltseries.settings --check | tee defocus_hand.log

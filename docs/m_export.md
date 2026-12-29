@@ -13,12 +13,14 @@ bash <RELION export>/m/<job>/m_commands.sh refine
 ```
 
 **State on 29 December 2026.** The files are checked against RELION and against
-warpylib, which reimplements Warp's tilt series model (below). WarpTools, MTools and
-MCore are not installed where this was written, so no line of `m_commands.sh` has run
-with the real programs: their names and options are from Warp's source (commit 8fb08e9),
-and the script has been run with stand-ins only. On real RELION results the export has
-been tried with `--dry-run`: RyR1 and ribo-mdc at bin 8 on max, and three refinements of
-RELION's own HIV tutorial project (EMPIAR-10164) in Munich. The tutorial's
+warpylib, which reimplements Warp's tilt series model (below). With the real programs
+(Warp 2.0.0dev41 on max) `m_commands.sh check` has run once, on ribo-mdc at bin 8 (job
+4261159): both `create_settings` passed and `fs_ctf` found the 273 tilt images, then
+stopped on `--grid 2x2`, which it wants as `2x2x1`. That is corrected, and the other
+options are the ones the installed programs' `--help` lists; the defocus hand, MTools and
+MCore have still to run. With `--dry-run` the export has been tried on RyR1 at bin 8 on
+max too, and in Munich on three refinements of RELION's own HIV tutorial project
+(EMPIAR-10164). The tutorial's
 `Refine3D/bin1`, 3.99 A with its mask, before CtfRefine and Polish, is the first to go to
 M: its x tilt is 0 in every view and it has no particle trajectories, so nothing but the
 per-tilt scale factors is left behind, and `MCore --iter 0` should come out near 4 A.
