@@ -10,6 +10,7 @@ are exercised as they are in a lane.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import replace
@@ -49,6 +50,7 @@ from tomobear.reports.collect import (
     load_series,
     map_agreement,
     per_view_table,
+    split_moves,
     summary_row,
     written_again_after_use,
 )
@@ -576,9 +578,15 @@ def test_a_refined_alignment_is_read_from_its_own_qc_and_names_where_it_started(
     assert refinement.source_method == "AreTomo2"
     # AreTomo2's last pass was not under its 2 px, so its QC warned.
     assert refinement.source_status == "warning"
-    np.testing.assert_allclose(refinement.move_x_nm, [2.0, 2.3, 2.5, 2.7, 3.2])
-    np.testing.assert_allclose(refinement.move_y_nm, [-0.4, -0.3, -0.4, -0.5, -0.4])
-    assert refinement.common_move_nm == pytest.approx((2.54, -0.4))
+    np.testing.assert_allclose(refinement.move_x_nm, [_REFINED_MOVES[z][0] for z in range(5)])
+    np.testing.assert_allclose(refinement.move_y_nm, [-0.4, -0.3, -0.4, -0.5, -0.2])
+    assert np.mean(refinement.move_x_nm) == pytest.approx(2.14, abs=0.01)
+    split = refinement.split
+    assert split is not None
+    assert split.axis_move_nm == pytest.approx(_AXIS_MOVE_NM)
+    assert split.axis_move_sd_nm == pytest.approx(0.0, abs=1e-9)
+    assert split.across_nm == pytest.approx((3.0, -1.0, 0.5))
+    assert split.along_nm == pytest.approx(-0.36)
     assert [one.iteration for one in refinement.scores] == [1, 2, 3, 4]
     assert [one.values.tolist() for one in refinement.scores] == [
         [0.9, 0.8], [0.7, 0.65, 0.6], [0.5], [0.5, 0.45]
@@ -587,9 +595,8 @@ def test_a_refined_alignment_is_read_from_its_own_qc_and_names_where_it_started(
         ("anchoring", 3), ("anchoring", 2), ("global", 1), ("global", 1)
     ]
     measure = info.per_view_measure()
-    assert measure is not None and measure[1] == "moved"
-    np.testing.assert_allclose(measure[0], [0.54, np.hypot(0.24, 0.1), 0.04,
-                                            np.hypot(0.16, 0.1), 0.66])
+    assert measure is not None and measure[1] == "own move"
+    np.testing.assert_allclose(measure[0], [0.04, 0.06, 0.04, 0.14, 0.16], atol=1e-9)
 
     fine = report.qc["fine_alignment"]
     assert fine.artifact_id == "TS_A:qc:alignment:fine:missalign"
@@ -638,19 +645,25 @@ def test_the_refined_alignment_page_shows_how_far_each_tilt_moved(tmp_path: Path
     for line in ("miss-alignment 0.3.0", "Started from AreTomo2's alignment\n  its verdict: WARN",
                  "Iterations: 4\n  anchoring ÷3, anchoring ÷2, global,\n  global",
                  "Stack: 5.00 Å per pixel (bin 4)",
-                 "Every tilt's common move:\n  +2.54 nm across the axis\n  -0.40 nm along it",
-                 "Each tilt beyond that:\n  mean 0.34 nm, largest 0.66 nm"):
+                 "Tilt axis moved +3.00 ± 0.00 nm",
+                 "Each tilt's own move, beyond that\n  and the tomogram's:\n"
+                 "  mean 0.09 nm, largest 0.16 nm"):
         assert line in numbers, line
-    assert "Not refined" not in numbers
+    assert "Not refined" not in numbers and "common move" not in numbers
     moves, scores = page.axes[0], page.axes[1]
     by_label = {line.get_label(): line for line in moves.lines}
     np.testing.assert_allclose(by_label["x, across the tilt axis"].get_ydata(),
-                               [2.0, 2.3, 2.5, 2.7, 3.2])
+                               [_REFINED_MOVES[z][0] for z in range(5)])
     np.testing.assert_allclose(by_label["x, across the tilt axis"].get_xdata(),
                                [-37.0, -17.0, 3.0, 23.0, 43.0])
-    np.testing.assert_allclose(by_label["y, along it"].get_ydata(), [-0.4, -0.3, -0.4, -0.5, -0.4])
-    assert by_label["x shared by every tilt, +2.54 nm"].get_ydata()[0] == pytest.approx(2.54)
-    assert by_label["y shared by every tilt, -0.40 nm"].get_ydata()[0] == pytest.approx(-0.4)
+    np.testing.assert_allclose(by_label["y, along it"].get_ydata(), [-0.4, -0.3, -0.4, -0.5, -0.2])
+    # Across the axis the moved axis and tomogram draw a curve through the moves, here
+    # every one of them, since the views moved nothing of their own across it.
+    curve = by_label["x from moving the axis and the tomogram"]
+    t = np.radians(curve.get_xdata())
+    np.testing.assert_allclose(curve.get_ydata(), 3.0 - np.cos(t) + 0.5 * np.sin(t))
+    assert curve.get_xdata()[[0, -1]].tolist() == [-37.0, 43.0]
+    np.testing.assert_allclose(by_label["y from moving the tomogram"].get_ydata(), -0.36)
     # The iterations one after another, each labelled with how it ran.
     np.testing.assert_allclose(np.concatenate([line.get_xdata() for line in scores.lines]),
                                np.arange(1, 9))
@@ -661,7 +674,7 @@ def test_the_refined_alignment_page_shows_how_far_each_tilt_moved(tmp_path: Path
                       "iteration 3\nglobal", "iteration 4\nglobal"]
 
     tilts = _page_text(alignment_pages.aligned_tilts_page(report))
-    assert "+43.0° · moved 0.66 nm · the largest" in tilts
+    assert "+43.0° · own move 0.16 nm · the largest" in tilts
 
 
 def test_an_alignment_read_back_from_a_warp_xml_has_no_score_to_show(tmp_path: Path) -> None:
@@ -673,21 +686,34 @@ def test_an_alignment_read_back_from_a_warp_xml_has_no_score_to_show(tmp_path: P
     assert refinement is not None and refinement.scores == ()
     assert refinement.program == "Warp XML"
     # z 0 was not refined: no move, and not the largest.
-    assert np.isnan(refinement.move_x_nm[0]) and np.isnan(refinement.move_after_common_nm[0])
+    assert np.isnan(refinement.move_x_nm[0]) and np.isnan(refinement.move_y_nm[0])
+    # Four refined views: too few to tell the axis's move from their own.
+    assert refinement.split is None and info.per_view_measure() is None
     page = alignment_pages.alignment_page(report)
     text = _page_text(page)
     assert "Warp XML on AreTomo2's alignment" in text
     assert "a Warp XML carries no score" in text
     assert "import-warp-alignment" in text and "miss-alignment" not in text
-    assert "Not refined, not in its tomogram: -40°" in _numbers_text(page)
-    assert "Iterations" not in _numbers_text(page)
+    numbers = _numbers_text(page)
+    # The solved angle, as the plot and the left-out lines have it; -40° as collected.
+    assert "Not refined, not in its tomogram: -37°" in numbers
+    assert "Too few tilts refined to tell\n  the axis move from their own" in numbers
+    assert "Tilt axis moved" not in numbers and "Iterations" not in numbers
+    labels = [line.get_label() for line in page.axes[0].lines]
+    assert "x from moving the axis and the tomogram" not in labels
 
 
-def test_the_refined_numbers_stay_on_the_page(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backend", ["miss-alignment", "warp-xml"])
+def test_the_refined_page_stays_on_the_page(tmp_path: Path, backend: str) -> None:
+    """The numbers within the page's edge, and the caption within the four lines that
+    end above the footer: on 161 (2026-12-29) its fifth ran over the footer. Where a
+    line breaks moves with the resolution (a caption of four lines at 100 dpi had five
+    at 110), so it is held at several, the PDF's 72 among them."""
+
     import matplotlib
     from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-    report = _refined_report(tmp_path)
+    report = _refined_report(tmp_path, backend)
 
     with matplotlib.rc_context(style.RC):  # type: ignore[arg-type]
         page = alignment_pages.alignment_page(report)
@@ -696,8 +722,91 @@ def test_the_refined_numbers_stay_on_the_page(tmp_path: Path) -> None:
         canvas.draw()
         renderer = canvas.get_renderer()
         right = max(text.get_window_extent(renderer).x1 for text in page.axes[2].texts)
+        edge = page.bbox.x1
+        caption = next(text for text in page.texts if text.get_position()[1] == style.CAPTION_Y)
+        lines = {}
+        for dpi in (72, 100, 110, 150, 300):
+            page.set_dpi(dpi)
+            canvas.draw()
+            lines[dpi] = len(caption._get_wrapped_text().splitlines())
 
-    assert right <= 0.975 * page.bbox.x1
+    assert right <= 0.975 * edge
+    assert max(lines.values()) <= 4, lines
+
+
+# RyR1 161 refined by miss-alignment from AreTomo2 (max, 28 December 2026): each refined
+# view's move across the tilt axis and along it (nm), at its solved angle, read back from
+# the report's vector plot of it (2026-12-29), less the 0.011 nm the reading put on the
+# view at -1°, which miss-alignment left where it was. Their means, +0.17 and -0.04 nm,
+# are what its QC recorded as the common move.
+_ANGLES_161 = np.arange(-34.0, 39.0, 3.0)
+_ACROSS_161 = np.array([
+    0.579, 0.307, 0.403, 0.255, 0.083, 0.077, 0.123, 0.092, -0.093, -0.1, -0.2, 0.0, -0.171,
+    0.035, -0.204, -0.157, -0.157, -0.09, 0.007, 0.129, 0.192, 0.478, 0.581, 1.081, 1.097,
+])
+_ALONG_161 = np.array([
+    -0.092, -0.15, -0.098, -0.141, -0.156, -0.145, -0.113, -0.168, -0.177, -0.166, -0.156,
+    0.0, -0.082, 0.028, 0.087, 0.119, 0.138, 0.206, 0.182, 0.217, 0.136, 0.092, -0.093,
+    -0.188, -0.394,
+])
+
+
+def test_on_161_the_mean_move_was_not_where_the_axis_moved() -> None:
+    """The page drew the mean move as where the axis moved: +0.17 nm. The beads say
+    otherwise. bead_residual.py counted 29 views, 4 of which (z 0 to 3, -46 to -37°)
+    miss-alignment kept from AreTomo2 unrefined, and found the axis moved by 3.37 - 0.86
+    = 2.51 nm; the split of these moves, over those 29 views with the 4 unmoved, gives
+    2.42 nm, and over the 25 refined views 4.9."""
+
+    assert _ACROSS_161.mean() == pytest.approx(0.17, abs=0.005)
+    assert _ALONG_161.mean() == pytest.approx(-0.04, abs=0.005)
+
+    split = split_moves(_ANGLES_161, _ACROSS_161, _ALONG_161)
+
+    assert split is not None
+    assert split.axis_move_nm == pytest.approx(4.92, abs=0.01)
+    assert 0.3 < split.axis_move_sd_nm < 0.5
+    # Each view's own move is about half what is left after the mean (the QC's 0.32 nm):
+    # most of that was the axis's, drawn across the axis as a curve, high at both ends.
+    beyond_mean = np.hypot(_ACROSS_161 - _ACROSS_161.mean(), _ALONG_161 - _ALONG_161.mean())
+    assert beyond_mean.mean() == pytest.approx(0.32, abs=0.005)
+    assert split.own_move_nm.mean() == pytest.approx(0.18, abs=0.005)
+    assert np.sqrt(np.mean((_ACROSS_161 - split.across_at(_ANGLES_161)) ** 2)) < 0.13
+    with_kept = split_moves(np.concatenate([[-46.0, -43.0, -40.0, -37.0], _ANGLES_161]),
+                            np.concatenate([np.zeros(4), _ACROSS_161]),
+                            np.concatenate([np.zeros(4), _ALONG_161]))
+    assert with_kept is not None
+    assert with_kept.axis_move_nm == pytest.approx(3.37 - 0.86, abs=with_kept.axis_move_sd_nm)
+
+
+def test_the_axis_move_s_error_is_the_spread_of_repeated_moves() -> None:
+    """Drawn again and again with the same noise, the axis move spreads as far as its
+    standard error says; over a narrow tilt range, where a moved axis and a moved
+    tomogram look alike, much further."""
+
+    rng = np.random.default_rng(3)
+    t = np.radians(_ANGLES_161)
+    truth = 4.9 - 5.1 * np.cos(t) + 0.1 * np.sin(t)
+    found, errors = [], []
+    for _ in range(2000):
+        split = split_moves(_ANGLES_161, truth + rng.normal(0, 0.13, t.size),
+                            rng.normal(0, 0.1, t.size))
+        assert split is not None
+        found.append(split.axis_move_nm)
+        errors.append(split.axis_move_sd_nm)
+
+    assert np.mean(found) == pytest.approx(4.9, abs=0.03)
+    assert np.std(found) == pytest.approx(np.mean(errors), rel=0.1)
+    narrow = split_moves(np.arange(-12.0, 13.0, 3.0), rng.normal(0, 0.13, 9), np.zeros(9))
+    assert narrow is not None and narrow.axis_move_sd_nm > 5 * np.mean(errors)
+
+
+def test_too_few_refined_views_are_not_split() -> None:
+    angles = np.array([-30.0, -10.0, 10.0, 30.0, 40.0])
+    moves = np.array([1.0, 0.5, 0.2, 0.6, np.nan])
+
+    assert split_moves(angles, moves, np.zeros(5)) is None
+    assert split_moves(np.full(5, 10.0), np.ones(5), np.zeros(5)) is None
 
 
 def test_the_report_has_its_pages_for_a_refined_alignment(tmp_path: Path) -> None:
@@ -1206,8 +1315,18 @@ def _aretomo_alignment(
 
 
 # Each view's move (x, y) in nm, by z value, as backends/warp_alignment's shift_report
-# records it; z 0 is left out of the Warp XML's refinement (not in its tomogram).
-_REFINED_MOVES = {0: (2.0, -0.4), 1: (2.3, -0.3), 2: (2.5, -0.4), 3: (2.7, -0.5), 4: (3.2, -0.4)}
+# records it; z 0 is left out of the Warp XML's refinement (not in its tomogram). Across
+# the axis: the tilt axis moved +3 nm, the tomogram -1 nm in x and +0.5 nm in z, which a
+# view at solved angle t sees as 3 - cos t + 0.5 sin t, and the views nothing of their
+# own; their mean, +2.14 nm, is neither move. Along it: the tomogram's -0.36 nm, and
+# each view's own beyond it.
+_AXIS_MOVE_NM = 3.0
+_REFINED_ALONG = {0: -0.4, 1: -0.3, 2: -0.4, 3: -0.5, 4: -0.2}
+_REFINED_MOVES = {
+    z: (_AXIS_MOVE_NM - math.cos(math.radians(_ANGLES[z] + _ARETOMO_OFFSET))
+        + 0.5 * math.sin(math.radians(_ANGLES[z] + _ARETOMO_OFFSET)), y)
+    for z, y in _REFINED_ALONG.items()
+}
 # miss-alignment's loss files as its statistics.py writes them, keyed as miss_align keeps
 # them; out of order, and iter3 with only its final loss.
 _LOSSES = {

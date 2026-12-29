@@ -325,8 +325,10 @@ def shift_report(
 ) -> dict[str, Any]:
     """How far the read-back moved each view, in the aligned frame (nm).
 
-    A move every view shares turns the whole tomogram's position, not how the
-    views agree, so it is given apart, and each view's move after it.
+    Also their mean and each view's move after it. The mean is not the tilt
+    axis's move: moving the axis and moving the whole tomogram both shift every
+    view, and only the per-view moves tell them apart, as the report does
+    (reports/collect.py, MoveSplit).
     """
 
     nm = exported.raw_pixel_angstrom / 10.0

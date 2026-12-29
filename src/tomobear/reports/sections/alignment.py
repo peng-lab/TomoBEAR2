@@ -114,18 +114,16 @@ def _aretomo_page(report: SeriesReport, alignment: AlignmentInfo) -> Figure:
 
 
 _MOVES_CAPTION = (
-    "Top: how far it moved each tilt, across the tilt axis (x) and along it (y). The dashed "
-    "lines are the move every tilt shares: across the axis it moves where the tilt axis lies, "
-    "which the tomogram depends on; along it, it only moves the tomogram. The rest is how the "
-    "tilts moved relative to each other. How these moves compare with a residual can be "
-    "measured only on gold beads (scripts/bead_residual.py)."
+    "Top: each tilt's move across the tilt axis (x) and along it (y); dashed, what moving the "
+    "tilt axis and the whole tomogram gives. Only the axis move changes how the tilts add up "
+    "(signed as scripts/bead_residual.py signs it); what is left is each tilt's own."
 )
 _MISS_ALIGNMENT_CAPTION = (
-    "miss-alignment tracks no points, so there is no residual. It keeps the rotation and tilt "
-    "angles of the alignment it started from and moves each tilt's shift alone, to lower a "
-    "trained model's score of how misaligned the reconstruction looks. " + _MOVES_CAPTION
-    + " Bottom: that score at each optimisation step it kept, lower being better; iterations "
-    "run at different binning (÷) are not on one scale."
+    "miss-alignment tracks no points, so there is no residual: it keeps the rotation and tilt "
+    "angles it started from and moves each tilt's shift, to lower a trained model's score of "
+    "how misaligned the tomogram looks. " + _MOVES_CAPTION + " Bottom: the score at each step "
+    "kept, lower being better; each iteration has a model of its own, so iterations are not on "
+    "one scale."
 )
 _WARP_XML_CAPTION = (
     "The shifts were read back from a Warp XML (import-warp-alignment); the rotation and tilt "
@@ -166,18 +164,22 @@ def _moves_panel(
         axes.set_yticks([])
         return
     angles = alignment.tilt_angle_deg
-    common = refinement.common_move_nm
+    split = refinement.split
     axes.axhline(0.0, color=style.INK_MUTED, linewidth=0.8)
-    for number, (values, name, colour) in enumerate((
-        (refinement.move_x_nm, "x, across the tilt axis", style.SERIES_BLUE),
-        (refinement.move_y_nm, "y, along it", style.SERIES_ORANGE),
-    )):
-        # A view it did not refine is NaN, which breaks the line rather than bridging it.
-        axes.plot(angles, values, color=colour, linewidth=1.0, marker="o", markersize=5,
-                  label=name)
-        if common is not None:
-            axes.axhline(common[number], color=colour, linewidth=0.9, linestyle="--",
-                         label=f"{name[0]} shared by every tilt, {common[number]:+.2f} nm")
+    # A view it did not refine is NaN, which breaks the line rather than bridging it.
+    axes.plot(angles, refinement.move_x_nm, color=style.SERIES_BLUE, linewidth=1.0,
+              marker="o", markersize=5, label="x, across the tilt axis")
+    axes.plot(angles, refinement.move_y_nm, color=style.SERIES_ORANGE, linewidth=1.0,
+              marker="o", markersize=5, label="y, along it")
+    if split is not None:
+        # Across the axis a moved axis and tomogram give a curve, not a level: the
+        # mean move would mix the two (MoveSplit).
+        refined = angles[np.isfinite(refinement.move_x_nm)]
+        grid = np.linspace(refined.min(), refined.max(), 200)
+        axes.plot(grid, split.across_at(grid), color=style.SERIES_BLUE, linewidth=0.9,
+                  linestyle="--", label="x from moving the axis and the tomogram")
+        axes.plot(grid, np.full(grid.shape, split.along_nm), color=style.SERIES_ORANGE,
+                  linewidth=0.9, linestyle="--", label="y from moving the tomogram")
     _mark_left_out(axes, report, alignment)
     axes.legend(loc="best", fontsize=style.FONT_TINY, frameon=False, ncol=2)
     axes.set_ylabel("Move (nm)")
@@ -518,7 +520,7 @@ def _aretomo_lines(fine: dict[str, object], matching: ProjectionMatching | None)
 
 
 def _refined_lines(
-    report: SeriesReport, fine: dict[str, object], refinement: ShiftRefinement
+    fine: dict[str, object], alignment: AlignmentInfo, refinement: ShiftRefinement
 ) -> list[str]:
     """What a refined alignment's QC records: where it started, how, and how far it moved."""
 
@@ -540,16 +542,21 @@ def _refined_lines(
     pixel, binning = fine.get("stack_pixel_angstrom"), fine.get("stack_binning")
     if isinstance(pixel, (int, float)) and isinstance(binning, int):
         lines.append(f"Stack: {pixel:.2f} Å per pixel (bin {binning})")
-    if refinement.common_move_nm is not None:
-        x, y = refinement.common_move_nm
-        lines.extend(["Every tilt's common move:", f"  {x:+.2f} nm across the axis",
-                      f"  {y:+.2f} nm along it"])
-    mean, largest = fine.get("view_move_mean_nm"), fine.get("view_move_max_nm")
-    if isinstance(mean, (int, float)) and isinstance(largest, (int, float)):
-        lines.extend(["Each tilt beyond that:", f"  mean {mean:.2f} nm, largest {largest:.2f} nm"])
+    split = refinement.split
+    if split is not None:
+        own = split.own_move_nm[np.isfinite(split.own_move_nm)]
+        lines.extend([
+            f"Tilt axis moved {split.axis_move_nm:+.2f} ± {split.axis_move_sd_nm:.2f} nm",
+            "Each tilt's own move, beyond that",
+            "  and the tomogram's:",
+            f"  mean {own.mean():.2f} nm, largest {own.max():.2f} nm",
+        ])
+    elif np.isfinite(refinement.move_x_nm).any():
+        lines.extend(["Too few tilts refined to tell", "  the axis move from their own"])
     kept = fine.get("views_kept_z_values")
-    angle_by_z = {image.z_value: image.tilt_angle_deg
-                  for image in report.artifacts.manifest.images}
+    # Solved angles, as the plot and the left-out lines below give them.
+    angle_by_z = dict(zip(alignment.z_value.tolist(), alignment.tilt_angle_deg.tolist(),
+                          strict=True))
     if isinstance(kept, list):
         angles = sorted(angle_by_z[z] for z in kept if isinstance(z, int) and z in angle_by_z)
         if angles:
@@ -565,7 +572,7 @@ def _numbers_panel(axes: Axes, report: SeriesReport, alignment: AlignmentInfo) -
     aretomo = alignment.method in ARETOMO_METHODS
     lines = _aretomo_lines(fine, alignment.projection_matching) if aretomo else []
     if alignment.refinement is not None:
-        lines = _refined_lines(report, fine, alignment.refinement)
+        lines = _refined_lines(fine, alignment, alignment.refinement)
     mean, sd = fine.get("residual_mean_nm"), fine.get("residual_sd_nm")
     if isinstance(mean, (int, float)) and isinstance(sd, (int, float)):
         lines.append(f"Mean residual {mean:.2f} ± {sd:.2f} nm")

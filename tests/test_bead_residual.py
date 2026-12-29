@@ -22,6 +22,7 @@ import pytest
 
 from tomobear.artifacts import ArtifactRegistry
 from tomobear.models import AlignmentTransform, Artifact, ArtifactKind, TiltAlignment
+from tomobear.reports.collect import split_moves
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -319,7 +320,7 @@ def _alignment(geometry: bead_residual.Geometry, backend: str, stack_id: str) ->
 
 def _project(tmp_path: Path, monkeypatch, *, reported_nm: float | None,
              model_backend: str = "imod-beadtrack", other_stack: bool = False,
-             move_px: float = 0.0):
+             move_px: float = 0.0, kept: tuple[int, ...] = ()):
     rng = np.random.default_rng(7)
     beads_geometry = _true_geometry(rng)
     track, frame = _series(rng, beads_geometry, noise_px=0.3)
@@ -361,6 +362,27 @@ def _project(tmp_path: Path, monkeypatch, *, reported_nm: float | None,
     def artifact(**fields) -> Artifact:
         return Artifact(tilt_series_ids=["S"], **fields)
 
+    refined = []
+    if kept:
+        # Refined from the bead alignment but for `kept`, held from a starting alignment
+        # whose axis lay 25 px elsewhere, as backends/warp_alignment keeps the views it
+        # did not export; its QC lists them.
+        refined_geometry = bead_residual.Geometry({
+            z: (m, s + np.array([25.0 if z in kept else 0.0, 0.0]), a)
+            for z, (m, s, a) in beads_geometry.transforms.items()
+        })
+        refined_json = fine / "S_fine_missalign_alignment.json"
+        refined_json.write_text(
+            _alignment(refined_geometry, "miss-alignment", "S:tilt_stack").model_dump_json()
+        )
+        (fine / "S_fine_missalign_alignment_qc.json").write_text(
+            json.dumps({"views_kept_z_values": list(kept)})
+        )
+        refined.append(artifact(
+            id="S:alignment:fine:missalign", kind=ArtifactKind.ALIGNMENT, path=refined_json,
+            parent_ids=["S:alignment:fine"], parameters={"stage": "fine"},
+        ))
+
     artifacts = [
         artifact(id="S:tilt_stack", kind=ArtifactKind.TILT_STACK, path=project / "raw.mrc",
                  shape=(len(Z_VALUES), RAW[1], RAW[0])),
@@ -381,6 +403,7 @@ def _project(tmp_path: Path, monkeypatch, *, reported_nm: float | None,
         artifact(id="S:alignment:fine:aretomo3", kind=ArtifactKind.ALIGNMENT, path=aretomo_json,
                  parent_ids=["S:tilt_stack"], parameters={"stage": "fine"},
                  software_versions={"aretomo": "AreTomo3 2.3.0"}),
+        *refined,
     ]
     ArtifactRegistry(artifacts=artifacts).write(project / "artifacts.json")
     monkeypatch.setattr(bead_residual, "read_bead_model", lambda path, workdir: track)
@@ -493,3 +516,60 @@ def test_an_axis_off_the_centre_is_found_on_a_project(tmp_path, monkeypatch, cap
     assert aretomo3["axis"]["mean_nm"] == pytest.approx(fine["mean_nm"], rel=0.05)
     # the turn alone leaves the move
     assert aretomo3["turn"]["mean_nm"] > 1.5 * fine["mean_nm"]
+
+
+def test_views_a_refined_alignment_kept_unrefined_are_left_out(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """miss-alignment kept RyR1 161's z 0 to 3 from AreTomo2 unrefined, at AreTomo2's
+    axis, while it moved the axis 4.9 nm on the other 25 (2026-12-28): counted, they
+    halved its axis move and its residual held them. They are left out for every
+    alignment, so that each is measured on the same views."""
+
+    project, *_ = _project(tmp_path, monkeypatch, reported_nm=1.0, kept=(0, 1))
+
+    _, report = _run(project, capsys)
+
+    assert report["views_compared"] == Z_VALUES[2:]
+    assert report["views_kept_unrefined"] == {"fine:missalign": [0, 1]}
+    assert report["unrefined_views_counted"] is False
+    rows = {row["alignment"]: row for row in report["alignments"]}
+    # On the views it refined it is the bead alignment, so it measures the same.
+    assert rows["fine:missalign"]["mean_nm"] == pytest.approx(rows["fine"]["mean_nm"])
+
+    _, counted = _run(project, capsys, "--with-unrefined-views")
+
+    assert counted["views_compared"] == Z_VALUES
+    assert counted["unrefined_views_counted"] is True
+    rows = {row["alignment"]: row for row in counted["alignments"]}
+    assert rows["fine:missalign"]["mean_nm"] > 1.5 * rows["fine"]["mean_nm"]
+
+    bead_residual.main(["--project", str(project), "--series", "S"])
+    assert ("fine:missalign kept z 0, 1 from the alignment it started from, unrefined: "
+            "left out for every alignment") in capsys.readouterr().out
+
+
+def test_the_axis_move_the_report_reads_from_the_moves_is_the_one_the_beads_measure() -> None:
+    """The report takes a refined alignment's axis move from its moves alone
+    (reports/collect.py, split_moves); this script, from where the beads are seen. A
+    move of every view by the same distance is an axis move and a tomogram move at
+    once, so the mean move is neither: here a third of the axis move."""
+
+    rng = np.random.default_rng(11)
+    geometry = _true_geometry(rng)
+    track, frame = _series(rng, geometry)
+    t = np.radians(ANGLES)
+    moves_px = 20.0 - 15.0 * np.cos(t) + 6.0 * np.sin(t) + rng.normal(0, 0.5, t.size)
+    moved = bead_residual.Geometry({
+        z: (m, s + np.array([moves_px[index], 0.0]), a)
+        for index, (z, (m, s, a)) in enumerate(geometry.transforms.items())
+    })
+
+    split = split_moves(ANGLES, moves_px * PIXEL_NM, np.zeros(t.size))
+    _, beads_move_px, _ = _best_axis(track, frame, moved)
+
+    assert split is not None
+    # The beads want back what the moves added.
+    assert split.axis_move_nm == pytest.approx(-beads_move_px * PIXEL_NM, abs=1e-6)
+    assert split.axis_move_nm == pytest.approx(20.0 * PIXEL_NM, abs=3 * split.axis_move_sd_nm)
+    assert moves_px.mean() < 0.4 * 20.0

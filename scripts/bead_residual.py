@@ -39,7 +39,13 @@ through the centre leaves the most at the highest tilts, about half that at 0
 deg, and nothing near 24 deg (for views to 42 deg), after each bead's fit.
 
 Only views every compared alignment has are counted, and only beads seen on at
-least --min-views of them. Nothing is written; reading the bead model needs
+least --min-views of them. A refined alignment (miss-alignment, a Warp XML) holds
+views it kept from the alignment it started from without refining them, which
+its QC lists (views_kept_z_values); they are left out for every alignment, since
+they are the starting alignment's and sit at its tilt axis, not the refined one's.
+On RyR1 161 (28 December 2026), with its 4 such views counted, miss-alignment's
+4.9 nm move of the axis on its 25 refined views read as 2.5 nm.
+--with-unrefined-views counts them. Nothing is written; reading the bead model needs
 IMOD's model2point.
 
 Usage, from the repository root:
@@ -507,6 +513,15 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     z_values, raw_xy = raw_positions(track, frame)
     common = set.intersection(*(set(geometry_of(a).transforms) for _, a in alignments))
     common &= set(frame.included_z_values)
+    left_out: dict[str, list[int]] = {}
+    for artifact, _ in alignments:
+        kept = qc_of(artifact.path).get("views_kept_z_values")
+        unrefined = sorted(common & {z for z in kept if isinstance(z, int)}) if isinstance(
+            kept, list) else []
+        if unrefined:
+            left_out[label_of(artifact, series)] = unrefined
+    if not args.with_unrefined_views:
+        common -= {z for views in left_out.values() for z in views}
     angles = nominal_angles(registry, model, frame)
 
     rows = []
@@ -579,6 +594,8 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "series": series,
         "bead_model": str(model.path),
         "views_compared": sorted(common),
+        "views_kept_unrefined": left_out,
+        "unrefined_views_counted": bool(args.with_unrefined_views),
         "nominal_tilt_deg": {str(z): angles[z] for z in sorted(common) if z in angles},
         "min_views": args.min_views,
         "alignments": rows,
@@ -594,6 +611,11 @@ def print_report(report: dict[str, Any]) -> None:
     print(f"  {len(report['views_compared'])} views that every alignment has; "
           f"{first['beads']} beads seen on {report['min_views']} or more of them; "
           f"{first['points']} points")
+    for label, views in report.get("views_kept_unrefined", {}).items():
+        counted = ("counted" if report.get("unrefined_views_counted")
+                   else "left out for every alignment")
+        print(f"  {label} kept z {', '.join(str(z) for z in views)} from the alignment it "
+              f"started from, unrefined: {counted}")
     print()
     width = max(len(r["alignment"]) for r in rows)
     pwidth = max(len(r["program"]) for r in rows)
@@ -680,6 +702,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="the bead model's registry id, when there are several")
     parser.add_argument("--min-views", type=int, default=3,
                         help="count a bead only when it is seen on this many of the views compared")
+    parser.add_argument("--with-unrefined-views", action="store_true",
+                        help="count the views a refined alignment kept unrefined")
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON")
     args = parser.parse_args(argv)
     if args.min_views < 3:

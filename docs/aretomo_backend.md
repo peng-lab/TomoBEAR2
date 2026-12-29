@@ -171,15 +171,21 @@ Nothing in it solves where the axis runs across the frame. Why AreTomo2's is
 smaller is not known. Without beads nothing in the pipeline measures it: one
 series, the RyR1 K3 data at bin 8, 11 December 2026.
 
-miss-alignment, started from AreTomo2's alignment of 161 and moving only its
-shifts (configs/lanes/ryr1-tutorial-161-missalign.toml; max, 28 December 2026),
-left 0.435 nm (rms 0.521): its axis 0.86 nm off where the beads put it, against
-AreTomo2's 3.37, and with the axis moved 0.431 nm, against AreTomo2's 0.439. So
-on 161 it found most of the axis position without the beads, and what it
-changed beyond that evens out: with each axis moved, AreTomo2 is closer on all
-11 views from −42 to −12 deg and miss-alignment on 16 of the 18 from −9 to +42,
-for a reason not known. The beads were in its images, and it may have found
-them: on a lamella without beads it is untested. One series and one run
+miss-alignment started from AreTomo2's alignment of 161 and moved only its
+shifts (configs/lanes/ryr1-tutorial-161-missalign.toml; max, 28 December 2026).
+It refined the 25 views in the tomogram and kept the other 4 (z 0 to 3, −46 to
+−37 deg, no Thon rings) from AreTomo2 unrefined, at AreTomo2's axis. On the 25
+it moved the axis +4.9 ± 0.4 nm, read from its moves by `tomobear report` on 29
+December. This script counted all 29 views on 28 December and read 0.435 nm
+(rms 0.521), the axis 0.86 nm off against AreTomo2's 3.37, and 0.431 nm with
+the axis moved, against AreTomo2's 0.439. Those numbers mix two axes: the
+25-view move, with the 4 views unmoved, gives 2.42 nm over the 29, against the
+2.51 measured. With each axis moved, AreTomo2 was closer on all 11 views from
+−42 to −12 deg, and miss-alignment on 16 of the 18 from −9 to +42. The 4 kept
+views are among the 11, which may explain it; that has not been checked. The
+script now leaves out views a refined alignment kept unrefined, and the 25-view
+comparison has not been run. The beads were in its images, and it may have
+found them: on a lamella without beads it is untested. One series and one run
 (playbook A-14).
 
 ## Lane config

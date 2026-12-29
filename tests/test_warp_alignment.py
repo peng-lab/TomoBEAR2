@@ -312,7 +312,7 @@ def test_the_report_reads_what_the_backend_records(project, tmp_path):
     a copy of its shape: the moves of each view by z value, the common move, and
     each iteration's score with the mode it ran in."""
 
-    from tomobear.reports.collect import lineage_qc, load_alignment
+    from tomobear.reports.collect import SPLIT_MIN_VIEWS, lineage_qc, load_alignment
 
     registry_path = project / "artifacts.json"
     registry = ArtifactRegistry.load(registry_path)
@@ -353,10 +353,7 @@ def test_the_report_reads_what_the_backend_records(project, tmp_path):
             continue
         assert refinement.move_x_nm[view] == pytest.approx(rows[z]["move_x_nm"])
         assert refinement.move_y_nm[view] == pytest.approx(rows[z]["move_y_nm"])
-        assert refinement.move_after_common_nm[view] == pytest.approx(
-            rows[z]["move_after_common_nm"]
-        )
-    assert refinement.common_move_nm == pytest.approx(tuple(document["common_move_nm"]))
+    assert (refinement.split is None) == (len(rows) < SPLIT_MIN_VIEWS)
     assert [(one.iteration, one.mode, one.downsample) for one in refinement.scores] == [
         (k, step["alignment"], step["downsample"])
         for k, step in enumerate(GLOBAL_SCHEDULE[:3], start=1)

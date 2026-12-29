@@ -689,17 +689,32 @@ column of the report's summary table is empty for it.
   alignment it started from and moves each view's shift, to lower a trained
   model's score of how misaligned the reconstruction looks. The page shows how
   far it moved each tilt, not what is left wrong.
-- The move every tilt shares is given apart. Across the tilt axis (x) it moves
-  where the axis lies, which the tomogram depends on; along it (y) it only
-  moves the tomogram.
-- The score is the model's own, lower being better. Iterations run at different
-  binning are not on one scale, and the score has not been compared with a
-  residual.
-- On 161 it started from AreTomo2's alignment, whose tilt axis lay 3.37 nm off
-  where the beads put it, and left it 0.86 nm off; the mean bead residual went
-  from 0.504 to 0.435 nm, against tiltalign's leave-one-out error of 0.424 nm.
-  With each axis moved to where the beads put it, AreTomo2 and miss-alignment
-  left 0.439 and 0.431 nm: on this series its gain is the axis position.
+- Across the tilt axis (x) a move can be three things. Moving the tilt axis by
+  a adds a to every tilt. Moving the whole tomogram adds dX cos t + dZ sin t,
+  which changes nothing in how the tilts add up. What is left is each tilt's
+  own. The page fits the moves to the first two, least squares, and gives the
+  axis move in its numbers ("Tilt axis moved", signed as
+  `scripts/bead_residual.py` adds its axis move), the fit as a dashed curve,
+  and each tilt's own move beyond it. Along the axis (y) only the tomogram
+  moves every tilt alike.
+- The mean move is not the axis move: a move shared by every tilt is an axis
+  move and a tomogram move at once. On 161 the mean across the axis was
+  +0.17 nm and the axis move +4.9 ± 0.4 nm. The QC's `common_move_nm`,
+  `view_move_mean_nm` and `view_move_max_nm` are taken about that mean; the
+  page does not show them.
+- The score is the model's own, lower being better. Each iteration scores with
+  a model of its own (`iterN/model.ckpt`), so iterations are not on one scale,
+  even at one binning. The score has not been compared with a residual.
+- On 161 it started from AreTomo2's alignment and refined the 25 tilts in the
+  tomogram. The 4 left out of it for having no Thon rings (z 0 to 3, −46 to
+  −37°) it kept from AreTomo2 unrefined, at AreTomo2's axis. On the 25 it
+  moved the axis +4.9 ± 0.4 nm.
+- `bead_residual.py` counted all 29 tilts on 28 December: a mean bead residual
+  of 0.435 nm against AreTomo2's 0.504, and the axis 0.86 nm off where the
+  beads put it, against AreTomo2's 3.37. Those numbers mix two axes. The
+  25-tilt move, with the 4 kept tilts unmoved, gives 2.42 nm over the 29,
+  against the 2.51 measured. Since 29 December the script leaves out tilts a
+  refined alignment kept unrefined. The 25-tilt comparison has not been run.
 - Such a lane's report reads two fine-alignment QCs: miss-alignment's and that
   of the alignment it started from. The page is drawn from miss-alignment's,
   the verdict is the worse of the two, and the other's warnings carry its QC's
@@ -712,15 +727,19 @@ section "Comparing alignments on the beads"). Without beads nothing in the
 pipeline measures it.
 
 **What not to do:** put the moves or the score beside bead or patch residuals;
-read a large common move as a fault, since it is the correction; conclude from
-one series that it finds the tilt axis on lamellae without beads.
+read the mean move as the axis move; read a large axis move as a fault, since
+it is the correction; compare a refined alignment on the beads over tilts it
+did not refine (`--with-unrefined-views` does); conclude from one series that
+it finds the tilt axis on lamellae without beads.
 
 **Applies to:** miss-alignment 0.3.0 with its pretrained models, global
-iterations 1 to 4; the report's page since 29 December 2026.
+iterations 1 to 4; the report's page, with the axis move, since 29 December
+2026.
 
 **Source:** RyR1 series 161, max, 28 December 2026 (jobs 4252736 to 4252738),
-read with `scripts/bead_residual.py`; the score in miss-alignment's source
-(`alignment/optimize_global.py`, `alignment/statistics.py`).
+read with `scripts/bead_residual.py` and, on 29 December, with `tomobear
+report`; the score and its models in miss-alignment's source
+(`alignment/optimize_global.py`, `alignment/statistics.py`, `infer.py`).
 
 ## Questions for reviewers
 

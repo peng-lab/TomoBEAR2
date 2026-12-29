@@ -849,8 +849,8 @@ class AlignmentInfo:
 
         tiltalign's residual; for AreTomo, which has none, the shift its last
         projection-matching pass still made (NaN for a view that pass skipped);
-        for a refined alignment, how far each view moved beyond the move all
-        of them share (NaN for a view it did not refine).
+        for a refined alignment, each view's own move, beyond what a move of the
+        tilt axis and of the whole tomogram gives (NaN for a view it did not refine).
         """
 
         if self.residual_nm is not None:
@@ -858,9 +858,9 @@ class AlignmentInfo:
         matching = self.projection_matching
         if matching is not None and matching.last_pass_nm is not None:
             return matching.last_pass_nm, "last-pass shift"
-        refinement = self.refinement
-        if refinement is not None and np.isfinite(refinement.move_after_common_nm).any():
-            return refinement.move_after_common_nm, "moved"
+        split = self.refinement.split if self.refinement is not None else None
+        if split is not None and np.isfinite(split.own_move_nm).any():
+            return split.own_move_nm, "own move"
         return None
 
 
@@ -1026,15 +1026,84 @@ class IterationScore:
     """The score at each optimisation step it kept, in order (`all_loss_values`)."""
 
 
+SPLIT_MIN_VIEWS = 5
+"""Fewer refined views than this, and the axis move is not told from the views' own:
+three numbers are fitted to the moves across the axis, and two views are left to
+say how far to trust them."""
+
+
+@dataclass(frozen=True)
+class MoveSplit:
+    """A refined alignment's moves, split into what moving the tilt axis, moving the
+    whole tomogram, and each view alone did.
+
+    In the aligned frame the tilt axis runs along y, and a point of the tomogram
+    at (X, Y, Z) is seen at angle t at x = X cos t + Z sin t, y = Y. Moving the
+    whole tomogram adds dX cos t + dZ sin t across the axis and the same dY along
+    it to every view, and changes nothing in how the views add up. Moving the
+    tilt axis across the frame by a adds a to every view, which no move of the
+    tomogram gives: that is what scripts/bead_residual.py solves as its axis
+    move, with the same sign. So the moves across the axis are fitted, least
+    squares, to a + b cos t + c sin t; a is the axis move. A move shared by every
+    view is a moved axis and a moved tomogram at once, so the mean move says
+    neither: on RyR1 161 (28 December 2026) miss-alignment's mean move across the
+    axis was +0.17 nm and its axis move +4.9 nm.
+    """
+
+    axis_move_nm: float
+    """a: how far the tilt axis moved across the frame, as added to every view."""
+    axis_move_sd_nm: float
+    """Its standard error, from what the fit leaves; the moves near 0° and at high
+    tilt are what tell it from a move of the tomogram, so a narrow tilt range
+    leaves it large."""
+    across_nm: tuple[float, float, float]
+    """(a, b, c): a + b cos t + c sin t is the move across the axis that a moved axis
+    and a moved tomogram give a view at angle t."""
+    along_nm: float
+    """The move along the axis every view shares: the tomogram's."""
+    own_move_nm: np.ndarray
+    """(views,) the length of what is left of each view's move, NaN for one not refined."""
+
+    def across_at(self, angles_deg: np.ndarray) -> np.ndarray:
+        a, b, c = self.across_nm
+        t = np.radians(angles_deg)
+        return a + b * np.cos(t) + c * np.sin(t)
+
+
+def split_moves(
+    angles_deg: np.ndarray, move_x_nm: np.ndarray, move_y_nm: np.ndarray
+) -> MoveSplit | None:
+    """The moves split as MoveSplit says; None with fewer than SPLIT_MIN_VIEWS refined
+    views, or with angles that cannot tell the three apart."""
+
+    refined = np.isfinite(move_x_nm) & np.isfinite(move_y_nm)
+    if int(refined.sum()) < SPLIT_MIN_VIEWS:
+        return None
+    t = np.radians(np.asarray(angles_deg, dtype=float)[refined])
+    design = np.column_stack([np.ones_like(t), np.cos(t), np.sin(t)])
+    if np.linalg.matrix_rank(design) < 3:
+        return None
+    x, y = move_x_nm[refined], move_y_nm[refined]
+    coefficients, *_ = np.linalg.lstsq(design, x, rcond=None)
+    left_x = x - design @ coefficients
+    along = float(y.mean())
+    variance = float(np.sum(left_x * left_x)) / (len(x) - 3)
+    sd = float(np.sqrt(variance * np.linalg.inv(design.T @ design)[0, 0]))
+    own = np.full(move_x_nm.shape, np.nan)
+    own[refined] = np.hypot(left_x, y - along)
+    a, b, c = (float(one) for one in coefficients)
+    return MoveSplit(axis_move_nm=a, axis_move_sd_nm=sd, across_nm=(a, b, c),
+                     along_nm=along, own_move_nm=own)
+
+
 @dataclass(frozen=True)
 class ShiftRefinement:
     """How a Warp tool moved the shifts of the alignment it started from.
 
     Only the shifts change (backends/warp_alignment): the rotation and tilt
     angles are the source's. Moves are in the aligned frame, in nm, where the
-    tilt axis runs along y, so x is across it. A move every view shares moves
-    the tilt axis across the frame (x) or the whole tomogram (y), and is given
-    apart from how the views moved relative to each other.
+    tilt axis runs along y, so x is across it; `split` tells the tilt axis's
+    move from the tomogram's and each view's own.
     """
 
     program: str
@@ -1047,10 +1116,9 @@ class ShiftRefinement:
     """(views,) each view's move across the tilt axis, NaN for a view it did not refine."""
     move_y_nm: np.ndarray
     """(views,) along the tilt axis."""
-    move_after_common_nm: np.ndarray
-    """(views,) the length of each view's move once the common move is taken off."""
-    common_move_nm: tuple[float, float] | None
-    """(x, y) the move every refined view shares."""
+    split: MoveSplit | None
+    """The moves split into the axis's, the tomogram's and each view's own; None
+    with too few refined views to tell them apart."""
     scores: tuple[IterationScore, ...] = ()
     """miss-alignment's score per iteration, in order; none for an imported XML."""
 
@@ -1060,11 +1128,14 @@ def load_refinement(
     alignment: Artifact,
     document: Mapping[str, Any],
     z_values: np.ndarray,
+    angles_deg: np.ndarray,
 ) -> ShiftRefinement:
     """The moves `document` (the refined alignment's own QC) records, per view.
 
-    Views are paired by z value. The source alignment is the one the refined
-    alignment names; its method and verdict are read as the report reads any.
+    Views are paired by z value, and split at the alignment's own tilt angles;
+    the QC's mean move and each view's move after it are not read (see
+    MoveSplit). The source alignment is the one the refined alignment names; its
+    method and verdict are read as the report reads any.
     """
 
     backend = str(alignment.parameters.get("backend", alignment.backend or ""))
@@ -1075,7 +1146,6 @@ def load_refinement(
     index = {int(z): view for view, z in enumerate(z_values.tolist())}
     move_x = np.full(z_values.size, np.nan)
     move_y = np.full(z_values.size, np.nan)
-    after = np.full(z_values.size, np.nan)
     rows = document.get("per_view")
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -1084,16 +1154,9 @@ def load_refinement(
         if not isinstance(z, int) or z not in index:
             continue
         view = index[z]
-        for values, key in ((move_x, "move_x_nm"), (move_y, "move_y_nm"),
-                            (after, "move_after_common_nm")):
+        for values, key in ((move_x, "move_x_nm"), (move_y, "move_y_nm")):
             value = _finite(row.get(key))
             values[view] = value if value is not None else np.nan
-    common = document.get("common_move_nm")
-    common_move = None
-    if isinstance(common, list) and len(common) == 2:
-        x, y = _finite(common[0]), _finite(common[1])
-        if x is not None and y is not None:
-            common_move = (x, y)
 
     source_method = source_status = None
     source_id = alignment.parameters.get("source_alignment_id")
@@ -1114,8 +1177,7 @@ def load_refinement(
         source_status=source_status,
         move_x_nm=move_x,
         move_y_nm=move_y,
-        move_after_common_nm=after,
-        common_move_nm=common_move,
+        split=split_moves(angles_deg, move_x, move_y),
         scores=_iteration_scores(document.get("miss_alignment_losses"),
                                  alignment.parameters.get("miss_alignment_schedule")),
     )
@@ -1199,7 +1261,7 @@ def load_alignment(
     method = alignment_method(registry, alignment)
     projection_matching = refinement = None
     if method in REFINED_METHODS.values():
-        refinement = load_refinement(registry, alignment, document, z_values)
+        refinement = load_refinement(registry, alignment, document, z_values, angles)
     if method in ARETOMO_METHODS:
         aretomo_log = _path_parameter(alignment, "aretomo_log_path")
         pixel = _finite(
