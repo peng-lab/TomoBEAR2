@@ -19,9 +19,11 @@ from tomobear.reports.collect import (
     ARETOMO3_METHOD,
     ARETOMO_METHOD,
     ARETOMO_METHODS,
+    MISS_ALIGNMENT_METHOD,
     AlignmentInfo,
     ProjectionMatching,
     SeriesReport,
+    ShiftRefinement,
     qc_step,
 )
 from tomobear.reports.imaging import block_mean, display_range, reduction_factor, smooth
@@ -50,6 +52,8 @@ def alignment_page(report: SeriesReport) -> Figure:
     assert alignment is not None
     if alignment.method in ARETOMO_METHODS:
         return _aretomo_page(report, alignment)
+    if alignment.refinement is not None:
+        return _refined_page(report, alignment, alignment.refinement)
     figure = style.new_page(f"{report.series} · Tilt alignment", _subtitle(report, alignment))
     grid = GridSpec(
         2, 3, figure=figure, left=0.065, right=0.975, top=style.CONTENT_TOP,
@@ -107,6 +111,112 @@ def _aretomo_page(report: SeriesReport, alignment: AlignmentInfo) -> Figure:
         _ARETOMO3_CAPTION if alignment.method == ARETOMO3_METHOD else _ARETOMO2_CAPTION,
     )
     return figure
+
+
+_MOVES_CAPTION = (
+    "Top: how far it moved each tilt, across the tilt axis (x) and along it (y). The dashed "
+    "lines are the move every tilt shares: across the axis it moves where the tilt axis lies, "
+    "which the tomogram depends on; along it, it only moves the tomogram. The rest is how the "
+    "tilts moved relative to each other. How these moves compare with a residual can be "
+    "measured only on gold beads (scripts/bead_residual.py)."
+)
+_MISS_ALIGNMENT_CAPTION = (
+    "miss-alignment tracks no points, so there is no residual. It keeps the rotation and tilt "
+    "angles of the alignment it started from and moves each tilt's shift alone, to lower a "
+    "trained model's score of how misaligned the reconstruction looks. " + _MOVES_CAPTION
+    + " Bottom: that score at each optimisation step it kept, lower being better; iterations "
+    "run at different binning (÷) are not on one scale."
+)
+_WARP_XML_CAPTION = (
+    "The shifts were read back from a Warp XML (import-warp-alignment); the rotation and tilt "
+    "angles are those of the alignment it was exported from, and there is no residual. "
+    + _MOVES_CAPTION
+)
+
+
+def _refined_page(
+    report: SeriesReport, alignment: AlignmentInfo, refinement: ShiftRefinement
+) -> Figure:
+    """A Warp tool moved another alignment's shifts: how far, and its score if it kept one."""
+
+    figure = style.new_page(f"{report.series} · Tilt alignment", _subtitle(report, alignment))
+    grid = GridSpec(
+        2, 3, figure=figure, left=0.065, right=0.975, top=style.CONTENT_TOP,
+        bottom=style.CONTENT_BOTTOM, width_ratios=[1.0, 1.0, 0.95], hspace=0.5, wspace=0.3,
+    )
+    _moves_panel(figure.add_subplot(grid[0, 0:2]), report, alignment, refinement)
+    _scores_panel(figure.add_subplot(grid[1, 0:2]), alignment, refinement)
+    _numbers_panel(figure.add_subplot(grid[0:2, 2]), report, alignment)
+    style.caption(
+        figure,
+        _MISS_ALIGNMENT_CAPTION if alignment.method == MISS_ALIGNMENT_METHOD
+        else _WARP_XML_CAPTION,
+    )
+    return figure
+
+
+def _moves_panel(
+    axes: Axes, report: SeriesReport, alignment: AlignmentInfo, refinement: ShiftRefinement
+) -> None:
+    axes.set_title(f"How far {alignment.method} moved each tilt", loc="left")
+    axes.set_xlabel("Tilt angle (°)")
+    if not np.isfinite(refinement.move_x_nm).any():
+        axes.text(0.5, 0.5, "its QC records no move per tilt", transform=axes.transAxes,
+                  ha="center", color=style.INK_SECONDARY)
+        axes.set_yticks([])
+        return
+    angles = alignment.tilt_angle_deg
+    common = refinement.common_move_nm
+    axes.axhline(0.0, color=style.INK_MUTED, linewidth=0.8)
+    for number, (values, name, colour) in enumerate((
+        (refinement.move_x_nm, "x, across the tilt axis", style.SERIES_BLUE),
+        (refinement.move_y_nm, "y, along it", style.SERIES_ORANGE),
+    )):
+        # A view it did not refine is NaN, which breaks the line rather than bridging it.
+        axes.plot(angles, values, color=colour, linewidth=1.0, marker="o", markersize=5,
+                  label=name)
+        if common is not None:
+            axes.axhline(common[number], color=colour, linewidth=0.9, linestyle="--",
+                         label=f"{name[0]} shared by every tilt, {common[number]:+.2f} nm")
+    _mark_left_out(axes, report, alignment)
+    axes.legend(loc="best", fontsize=style.FONT_TINY, frameon=False, ncol=2)
+    axes.set_ylabel("Move (nm)")
+    axes.grid(True, axis="y")
+
+
+def _scores_panel(axes: Axes, alignment: AlignmentInfo, refinement: ShiftRefinement) -> None:
+    axes.set_title(f"{alignment.method}'s score, step by step", loc="left")
+    axes.set_xlabel("Optimisation step")
+    if not refinement.scores:
+        why = ("a Warp XML carries no score" if alignment.method != MISS_ALIGNMENT_METHOD
+               else "its QC records no score")
+        axes.text(0.5, 0.5, why, transform=axes.transAxes, ha="center",
+                  color=style.INK_SECONDARY)
+        axes.set_yticks([])
+        return
+    total = sum(one.values.size for one in refinement.scores)
+    start = 0
+    for number, one in enumerate(refinement.scores):
+        steps = np.arange(start + 1, start + one.values.size + 1)
+        left, right = float(steps[0]) - 0.5, float(steps[-1]) + 0.5
+        if number % 2 == 1:
+            axes.axvspan(left, right, color=style.GRID, alpha=0.6, linewidth=0, zorder=0)
+        label = f"iteration {one.iteration}"
+        if one.mode is not None:
+            label += f"\n{one.mode}" + (f" ÷{one.downsample}" if (one.downsample or 1) > 1 else "")
+        axes.text((left + right) / 2.0, 0.97, label, transform=axes.get_xaxis_transform(),
+                  ha="center", va="top", fontsize=style.FONT_TINY, color=style.INK_SECONDARY)
+        axes.plot(steps, one.values, color=style.SERIES_BLUE, linewidth=1.0,
+                  marker="o" if total <= 60 else None, markersize=4)
+        start += one.values.size
+    values = np.concatenate([one.values for one in refinement.scores])
+    low, high = float(values.min()), float(values.max())
+    span = high - low if high > low else max(abs(high), 1.0)
+    # Headroom for the iteration labels above the curve.
+    axes.set_ylim(low - 0.1 * span, high + 0.6 * span)
+    axes.set_xlim(0.5, total + 0.5)
+    axes.set_ylabel("Score (lower is better)")
+    axes.grid(True, axis="y")
 
 
 def _last_pass_panel(axes: Axes, report: SeriesReport, alignment: AlignmentInfo) -> None:
@@ -244,6 +354,9 @@ def _subtitle(report: SeriesReport, alignment: AlignmentInfo) -> str:
     parts = [alignment.method]
     if alignment.method in ARETOMO_METHODS:
         parts[0] = f"{alignment.method} projection matching"
+    refinement = alignment.refinement
+    if refinement is not None and refinement.source_method is not None:
+        parts[0] = f"{alignment.method} on {refinement.source_method}'s alignment"
     if alignment.fiducial_count is not None:
         noun = "beads" if alignment.method == "gold beads" else "patches"
         parts.append(f"{alignment.fiducial_count} {noun} tracked")
@@ -404,12 +517,55 @@ def _aretomo_lines(fine: dict[str, object], matching: ProjectionMatching | None)
     return lines
 
 
+def _refined_lines(
+    report: SeriesReport, fine: dict[str, object], refinement: ShiftRefinement
+) -> list[str]:
+    """What a refined alignment's QC records: where it started, how, and how far it moved."""
+
+    # Short lines: the column is 42 characters of a proportional font, and a full
+    # line of capitals or wide letters still ran past the page edge.
+    lines = [refinement.program]
+    if refinement.source_method is not None:
+        lines.append(f"Started from {refinement.source_method}'s alignment")
+        if refinement.source_status is not None:
+            label = style.STATUS_LABELS.get(refinement.source_status, refinement.source_status)
+            lines.append(f"  its verdict: {label}")
+    lines.append("Rotation and tilt angles kept")
+    if refinement.scores:
+        lines.append(f"Iterations: {len(refinement.scores)}")
+        modes = [one.mode + (f" ÷{one.downsample}" if (one.downsample or 1) > 1 else "")
+                 for one in refinement.scores if one.mode is not None]
+        if len(modes) == len(refinement.scores):
+            lines.append("  " + ", ".join(modes))
+    pixel, binning = fine.get("stack_pixel_angstrom"), fine.get("stack_binning")
+    if isinstance(pixel, (int, float)) and isinstance(binning, int):
+        lines.append(f"Stack: {pixel:.2f} Å per pixel (bin {binning})")
+    if refinement.common_move_nm is not None:
+        x, y = refinement.common_move_nm
+        lines.extend(["Every tilt's common move:", f"  {x:+.2f} nm across the axis",
+                      f"  {y:+.2f} nm along it"])
+    mean, largest = fine.get("view_move_mean_nm"), fine.get("view_move_max_nm")
+    if isinstance(mean, (int, float)) and isinstance(largest, (int, float)):
+        lines.extend(["Each tilt beyond that:", f"  mean {mean:.2f} nm, largest {largest:.2f} nm"])
+    kept = fine.get("views_kept_z_values")
+    angle_by_z = {image.z_value: image.tilt_angle_deg
+                  for image in report.artifacts.manifest.images}
+    if isinstance(kept, list):
+        angles = sorted(angle_by_z[z] for z in kept if isinstance(z, int) and z in angle_by_z)
+        if angles:
+            lines.append("Not refined, not in its tomogram: "
+                         + ", ".join(f"{angle:+.0f}°" for angle in angles))
+    return lines
+
+
 def _numbers_panel(axes: Axes, report: SeriesReport, alignment: AlignmentInfo) -> None:
     axes.axis("off")
     axes.set_title("In numbers", loc="left")
     fine = _document(report, "fine_alignment")
     aretomo = alignment.method in ARETOMO_METHODS
     lines = _aretomo_lines(fine, alignment.projection_matching) if aretomo else []
+    if alignment.refinement is not None:
+        lines = _refined_lines(report, fine, alignment.refinement)
     mean, sd = fine.get("residual_mean_nm"), fine.get("residual_sd_nm")
     if isinstance(mean, (int, float)) and isinstance(sd, (int, float)):
         lines.append(f"Mean residual {mean:.2f} ± {sd:.2f} nm")

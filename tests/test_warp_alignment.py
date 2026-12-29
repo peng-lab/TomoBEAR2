@@ -205,7 +205,11 @@ for xml in sorted(folder.glob("*.xml")):
         out = folder / f"iter{{k}}"
         out.mkdir(exist_ok=True)
         (out / xml.name).write_text(text)
-        (out / f"{{xml.stem}}_alignment_loss.json").write_text(json.dumps({{"loss": 1.0 / k}}))
+        # As miss_alignment/alignment/statistics.py writes it.
+        losses = [2.0 / k, 1.5 / k, 1.0 / k]
+        (out / f"{{xml.stem}}_alignment_loss.json").write_text(json.dumps({{
+            "tilt_series": xml.stem, "final_loss": losses[-1], "all_loss_values": losses,
+            "n_optimization_steps": len(losses)}}))
         (out / "model_source.txt").write_text(f"/models/easymode-d4e9a07/iter{{k}}/model.ckpt\\n")
 print("aligned", len(steps), "iterations")
 """
@@ -301,6 +305,64 @@ def test_miss_alignment_runs_infer_and_reads_the_last_iteration_back(project, tm
     assert document["status"] == "pass"
     # Every view moved by -9 A in y and by different amounts in x: some of it common.
     assert document["view_move_max_nm"] > 0.1
+
+
+def test_the_report_reads_what_the_backend_records(project, tmp_path):
+    """The report's page for a refined alignment reads the QC miss_align writes, not
+    a copy of its shape: the moves of each view by z value, the common move, and
+    each iteration's score with the mode it ran in."""
+
+    from tomobear.reports.collect import lineage_qc, load_alignment
+
+    registry_path = project / "artifacts.json"
+    registry = ArtifactRegistry.load(registry_path)
+    tomogram = registry.get(f"{NAME}:tomogram:fine:bin4-aretomo")
+    alignment, qc = miss_align(
+        registry,
+        registry_path,
+        _manifest(project),
+        tomogram,
+        project,
+        label="missalign",
+        executable=_fake(tmp_path),
+        iterations=3,
+        stack_binning=2,
+    )
+    registry.add(alignment)
+    registry.add(qc)
+    refined_tomogram = tomogram.model_copy(
+        update={
+            "id": f"{NAME}:tomogram:fine:bin4-missalign",
+            "variant": "bin4-missalign",
+            "parent_ids": [alignment.id],
+        }
+    )
+    registry.add(refined_tomogram)
+
+    info = load_alignment(registry, refined_tomogram, lineage_qc(registry, [refined_tomogram]))
+
+    assert info is not None and info.method == "miss-alignment"
+    refinement = info.refinement
+    assert refinement is not None
+    assert refinement.source_method == "AreTomo2" and refinement.source_status is None
+    document = json.loads(qc.path.read_text())
+    rows = {row["z_value"]: row for row in document["per_view"]}
+    for view, z in enumerate(info.z_value.tolist()):
+        if z not in rows:  # z 0 is not in the tomogram, so it was not refined
+            assert np.isnan(refinement.move_x_nm[view])
+            continue
+        assert refinement.move_x_nm[view] == pytest.approx(rows[z]["move_x_nm"])
+        assert refinement.move_y_nm[view] == pytest.approx(rows[z]["move_y_nm"])
+        assert refinement.move_after_common_nm[view] == pytest.approx(
+            rows[z]["move_after_common_nm"]
+        )
+    assert refinement.common_move_nm == pytest.approx(tuple(document["common_move_nm"]))
+    assert [(one.iteration, one.mode, one.downsample) for one in refinement.scores] == [
+        (k, step["alignment"], step["downsample"])
+        for k, step in enumerate(GLOBAL_SCHEDULE[:3], start=1)
+    ]
+    for k, one in enumerate(refinement.scores, start=1):
+        assert one.values.tolist() == pytest.approx([2.0 / k, 1.5 / k, 1.0 / k])
 
 
 def test_miss_alignment_refuses_a_registered_label_before_it_runs(project, tmp_path):

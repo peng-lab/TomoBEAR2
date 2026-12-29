@@ -133,25 +133,56 @@ def lineage_qc(registry: ArtifactRegistry, roots: Sequence[Artifact]) -> dict[st
     list and a filtered one. The documents that describe this result are the
     ones attached to its ancestors, and only those.
 
-    Two documents of one type in one lineage do not happen today; if they ever
-    do, the worse status wins and both sets of warnings are kept, so neither
-    is hidden.
+    Two documents of one type in one lineage come from an alignment refined from
+    another (miss-alignment, an imported Warp XML): it has a fine-alignment QC
+    of its own, and the alignment it started from has one too. The document of
+    the nearer one, the alignment this result was made with, is the one read.
+    The worse status wins, and the farther one's warnings are kept, each named
+    by the QC it comes from, so that neither is hidden.
     """
 
-    ancestors = lineage(registry, roots)
-    ids = {artifact.id for artifact in ancestors}
-    ids.update(parent for artifact in ancestors for parent in artifact.parent_ids)
-    records: dict[str, QcRecord] = {}
-    for artifact in registry.by_kind(ArtifactKind.QC):
+    depth = _depths(registry, roots)
+    found: list[tuple[int, int, Artifact, str]] = []
+    for order, artifact in enumerate(registry.by_kind(ArtifactKind.QC)):
         qc_type = artifact.parameters.get("qc_type")
         if not isinstance(qc_type, str) or qc_type in _NOT_VERDICTS:
             continue
-        if ids.isdisjoint(artifact.parent_ids):
+        near = [depth[parent] for parent in artifact.parent_ids if parent in depth]
+        if not near:
             continue
+        found.append((min(near), order, artifact, qc_type))
+    records: dict[str, QcRecord] = {}
+    # Farthest first, so that the nearest is merged in last and its document kept.
+    for _, _, artifact, qc_type in sorted(found, key=lambda one: (-one[0], one[1])):
         record = _qc_record(artifact, qc_type)
         earlier = records.get(qc_type)
         records[qc_type] = record if earlier is None else _merge_records(earlier, record)
     return records
+
+
+def _depths(registry: ArtifactRegistry, roots: Sequence[Artifact]) -> dict[str, int]:
+    """How many steps back from `roots` each ancestor is, 0 for the roots, nearest path.
+
+    Ids a parent list names but the registry does not hold count too, as the
+    QC lookup always did: a QC attached to such a parent still belongs.
+    """
+
+    by_id = {artifact.id: artifact for artifact in registry.artifacts}
+    depth: dict[str, int] = {}
+    frontier = [root.id for root in roots]
+    step = 0
+    while frontier:
+        next_frontier = []
+        for current in frontier:
+            if current in depth:
+                continue
+            depth[current] = step
+            artifact = by_id.get(current)
+            if artifact is not None:
+                next_frontier.extend(artifact.parent_ids)
+        frontier = next_frontier
+        step += 1
+    return depth
 
 
 def lineage(registry: ArtifactRegistry, roots: Sequence[Artifact]) -> list[Artifact]:
@@ -328,8 +359,15 @@ def _qc_record(artifact: Artifact, qc_type: str) -> QcRecord:
 
 
 def _merge_records(first: QcRecord, second: QcRecord) -> QcRecord:
+    """`second`'s document, the worse status, and `first`'s warnings named by its QC."""
+
     status = max(first.status, second.status, key=_STATUS_ORDER.__getitem__)
-    warnings = tuple(dict.fromkeys(first.warnings + second.warnings))
+    named = tuple(
+        warning if warning.startswith(f"{first.artifact_id}: ")
+        else f"{first.artifact_id}: {warning}"
+        for warning in first.warnings
+    )
+    warnings = tuple(dict.fromkeys(named + second.warnings))
     return QcRecord(first.qc_type, status, warnings, second.document, second.artifact_id)
 
 
@@ -800,6 +838,8 @@ class AlignmentInfo:
     tilt_axis_angle_deg: float | None
     projection_matching: ProjectionMatching | None = None
     """AreTomo's own measure, for an alignment it solved; None for tiltalign's."""
+    refinement: ShiftRefinement | None = None
+    """How miss-alignment or a Warp XML moved another alignment's shifts; None otherwise."""
 
     def nearest_view(self, angle_deg: float) -> int:
         return int(np.argmin(np.abs(self.tilt_angle_deg - angle_deg)))
@@ -808,7 +848,9 @@ class AlignmentInfo:
         """Each view's number for the aligned-tilts page, and its name.
 
         tiltalign's residual; for AreTomo, which has none, the shift its last
-        projection-matching pass still made (NaN for a view that pass skipped).
+        projection-matching pass still made (NaN for a view that pass skipped);
+        for a refined alignment, how far each view moved beyond the move all
+        of them share (NaN for a view it did not refine).
         """
 
         if self.residual_nm is not None:
@@ -816,6 +858,9 @@ class AlignmentInfo:
         matching = self.projection_matching
         if matching is not None and matching.last_pass_nm is not None:
             return matching.last_pass_nm, "last-pass shift"
+        refinement = self.refinement
+        if refinement is not None and np.isfinite(refinement.move_after_common_nm).any():
+            return refinement.move_after_common_nm, "moved"
         return None
 
 
@@ -959,6 +1004,175 @@ def _views_by_tilt(printed: Sequence[float], angles: np.ndarray) -> list[int] | 
     return views if len(set(views)) == len(views) else None
 
 
+MISS_ALIGNMENT_METHOD = "miss-alignment"
+"""How the report names an alignment miss-alignment refined."""
+WARP_XML_METHOD = "Warp XML"
+"""How the report names an alignment read back from a Warp XML (import-warp-alignment)."""
+REFINED_METHODS = {"miss-alignment": MISS_ALIGNMENT_METHOD, "warp-xml": WARP_XML_METHOD}
+"""The backends of backends/warp_alignment, which move another alignment's shifts and
+nothing else, by the name the report gives each."""
+
+
+@dataclass(frozen=True)
+class IterationScore:
+    """One miss-alignment iteration's score, as its `<name>_alignment_loss.json` keeps it."""
+
+    iteration: int
+    mode: str | None
+    """`anchoring` or `global`, from the schedule the run was given."""
+    downsample: int | None
+    """How much it binned the stack it was given, for this iteration."""
+    values: np.ndarray
+    """The score at each optimisation step it kept, in order (`all_loss_values`)."""
+
+
+@dataclass(frozen=True)
+class ShiftRefinement:
+    """How a Warp tool moved the shifts of the alignment it started from.
+
+    Only the shifts change (backends/warp_alignment): the rotation and tilt
+    angles are the source's. Moves are in the aligned frame, in nm, where the
+    tilt axis runs along y, so x is across it. A move every view shares moves
+    the tilt axis across the frame (x) or the whole tomogram (y), and is given
+    apart from how the views moved relative to each other.
+    """
+
+    program: str
+    """The tool and its version, e.g. `miss-alignment 0.3.0`."""
+    source_method: str | None
+    """How the report names the alignment it started from, e.g. `AreTomo2`."""
+    source_status: str | None
+    """That alignment's own fine-alignment verdict, pass to fail; None without one."""
+    move_x_nm: np.ndarray
+    """(views,) each view's move across the tilt axis, NaN for a view it did not refine."""
+    move_y_nm: np.ndarray
+    """(views,) along the tilt axis."""
+    move_after_common_nm: np.ndarray
+    """(views,) the length of each view's move once the common move is taken off."""
+    common_move_nm: tuple[float, float] | None
+    """(x, y) the move every refined view shares."""
+    scores: tuple[IterationScore, ...] = ()
+    """miss-alignment's score per iteration, in order; none for an imported XML."""
+
+
+def load_refinement(
+    registry: ArtifactRegistry,
+    alignment: Artifact,
+    document: Mapping[str, Any],
+    z_values: np.ndarray,
+) -> ShiftRefinement:
+    """The moves `document` (the refined alignment's own QC) records, per view.
+
+    Views are paired by z value. The source alignment is the one the refined
+    alignment names; its method and verdict are read as the report reads any.
+    """
+
+    backend = str(alignment.parameters.get("backend", alignment.backend or ""))
+    name = REFINED_METHODS.get(backend, backend)
+    version = alignment.software_versions.get(backend)
+    program = f"{name} {version}" if version and version != "unknown" else name
+
+    index = {int(z): view for view, z in enumerate(z_values.tolist())}
+    move_x = np.full(z_values.size, np.nan)
+    move_y = np.full(z_values.size, np.nan)
+    after = np.full(z_values.size, np.nan)
+    rows = document.get("per_view")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        z = row.get("z_value")
+        if not isinstance(z, int) or z not in index:
+            continue
+        view = index[z]
+        for values, key in ((move_x, "move_x_nm"), (move_y, "move_y_nm"),
+                            (after, "move_after_common_nm")):
+            value = _finite(row.get(key))
+            values[view] = value if value is not None else np.nan
+    common = document.get("common_move_nm")
+    common_move = None
+    if isinstance(common, list) and len(common) == 2:
+        x, y = _finite(common[0]), _finite(common[1])
+        if x is not None and y is not None:
+            common_move = (x, y)
+
+    source_method = source_status = None
+    source_id = alignment.parameters.get("source_alignment_id")
+    if isinstance(source_id, str):
+        try:
+            source = registry.get(source_id)
+        except KeyError:
+            source = None
+        if source is not None:
+            source_method = alignment_method(registry, source)
+            for artifact in registry.by_kind(ArtifactKind.QC):
+                if (artifact.parameters.get("qc_type") == "fine_alignment"
+                        and source_id in artifact.parent_ids):
+                    source_status = _qc_record(artifact, "fine_alignment").status
+    return ShiftRefinement(
+        program=program,
+        source_method=source_method,
+        source_status=source_status,
+        move_x_nm=move_x,
+        move_y_nm=move_y,
+        move_after_common_nm=after,
+        common_move_nm=common_move,
+        scores=_iteration_scores(document.get("miss_alignment_losses"),
+                                 alignment.parameters.get("miss_alignment_schedule")),
+    )
+
+
+def _iteration_scores(losses: Any, schedule: Any) -> tuple[IterationScore, ...]:
+    """miss-alignment's `iterN` loss files, in order, with the mode each ran in.
+
+    Each holds `all_loss_values`, the score at every optimisation step it kept,
+    and `final_loss` (miss_alignment/alignment/statistics.py); a file with only
+    the latter gives one point, and one with neither is left out.
+    """
+
+    if not isinstance(losses, dict):
+        return ()
+    steps = schedule if isinstance(schedule, list) else []
+    found = []
+    for key, value in losses.items():
+        if not (isinstance(key, str) and key.startswith("iter") and key[4:].isdigit()):
+            continue
+        if not isinstance(value, dict):
+            continue
+        values = value.get("all_loss_values")
+        numbers = ([_finite(one) for one in values] if isinstance(values, list)
+                   else [_finite(value.get("final_loss"))])
+        kept = [one for one in numbers if one is not None]
+        if not kept:
+            continue
+        iteration = int(key[4:])
+        setting = steps[iteration - 1] if 0 < iteration <= len(steps) else {}
+        setting = setting if isinstance(setting, dict) else {}
+        mode = setting.get("alignment")
+        downsample = setting.get("downsample")
+        found.append(IterationScore(
+            iteration=iteration,
+            mode=mode if isinstance(mode, str) else None,
+            downsample=downsample if isinstance(downsample, int) else None,
+            values=np.asarray(kept),
+        ))
+    return tuple(sorted(found, key=lambda one: one.iteration))
+
+
+def alignment_method(registry: ArtifactRegistry, alignment: Artifact) -> str:
+    """How the report names the way an alignment was solved: gold beads, patch
+    tracking, AreTomo2, AreTomo3, miss-alignment, Warp XML, or its backend."""
+
+    model = _parent_of_kind(registry, alignment, ArtifactKind.FIDUCIAL_MODEL)
+    if model is not None:
+        backend = str(model.parameters.get("backend", model.backend or ""))
+        return "patch tracking" if "patch" in backend else "gold beads"
+    backend = str(alignment.parameters.get("backend", alignment.backend or "unknown"))
+    if backend == "aretomo":
+        program = str(alignment.software_versions.get("aretomo", ""))
+        return ARETOMO3_METHOD if program.startswith("AreTomo3") else ARETOMO_METHOD
+    return REFINED_METHODS.get(backend, backend)
+
+
 def load_alignment(
     registry: ArtifactRegistry, tomogram: Artifact, qc: dict[str, QcRecord]
 ) -> AlignmentInfo | None:
@@ -982,16 +1196,11 @@ def load_alignment(
     angles = np.asarray([one.tilt_angle_deg for one in solved.transforms])
 
     document = qc["fine_alignment"].document if "fine_alignment" in qc else {}
-    model = _parent_of_kind(registry, alignment, ArtifactKind.FIDUCIAL_MODEL)
-    projection_matching = None
-    if model is not None:
-        backend = str(model.parameters.get("backend", model.backend or ""))
-        method = "patch tracking" if "patch" in backend else "gold beads"
-    else:
-        method = str(alignment.parameters.get("backend", alignment.backend or "unknown"))
-    if method == "aretomo":
-        program = str(alignment.software_versions.get("aretomo", ""))
-        method = ARETOMO3_METHOD if program.startswith("AreTomo3") else ARETOMO_METHOD
+    method = alignment_method(registry, alignment)
+    projection_matching = refinement = None
+    if method in REFINED_METHODS.values():
+        refinement = load_refinement(registry, alignment, document, z_values)
+    if method in ARETOMO_METHODS:
         aretomo_log = _path_parameter(alignment, "aretomo_log_path")
         pixel = _finite(
             alignment.parameters.get("raw_pixel_spacing_angstrom",
@@ -1049,6 +1258,7 @@ def load_alignment(
             document.get("minimum_tilt_rotation_deg", solved.tilt_axis_angle_deg)
         ),
         projection_matching=projection_matching,
+        refinement=refinement,
     )
 
 

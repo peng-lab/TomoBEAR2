@@ -9,6 +9,8 @@
 > - Entries marked *for the maintainer* are about our code; skip them if you like.
 > - A-8 to A-13, the AreTomo route, were added on 11 November 2026 from one
 >   series (EMPIAR-11830 Position_1) and AreTomo2's manual and source.
+> - A-14, miss-alignment, was added on 29 December 2026 from one series (RyR1
+>   161).
 >
 > This box and the questions go once the review is in.
 
@@ -670,6 +672,55 @@ from its source on 10 December 2026, not yet run.
 
 **Source:** setting up the first AreTomo lane at MDC, 9 November 2026. Its run
 on 10 November started; this failure has not been met.
+
+### A-14. miss-alignment: its moves are not a residual
+
+**Kind:** reading results · **Evidence:** measured on one series (RyR1 161,
+against its beads); what the score is was read in miss-alignment 0.3.0's source
+
+**Where it shows:** the tilt-alignment page of `tomobear report` for a lane
+with `[fine_align] backend = "miss-alignment"`, and that lane's fine-alignment
+QC, `alignments/<TS>/fine/<TS>_fine_<label>_alignment_qc.json` (`per_view`,
+`common_move_nm`, `view_move_mean_nm`, `miss_alignment_losses`). The residual
+column of the report's summary table is empty for it.
+
+**What it means:**
+- miss-alignment tracks no points. It keeps the rotation and tilt angles of the
+  alignment it started from and moves each view's shift, to lower a trained
+  model's score of how misaligned the reconstruction looks. The page shows how
+  far it moved each tilt, not what is left wrong.
+- The move every tilt shares is given apart. Across the tilt axis (x) it moves
+  where the axis lies, which the tomogram depends on; along it (y) it only
+  moves the tomogram.
+- The score is the model's own, lower being better. Iterations run at different
+  binning are not on one scale, and the score has not been compared with a
+  residual.
+- On 161 it started from AreTomo2's alignment, whose tilt axis lay 3.37 nm off
+  where the beads put it, and left it 0.86 nm off; the mean bead residual went
+  from 0.504 to 0.435 nm, against tiltalign's leave-one-out error of 0.424 nm.
+  With each axis moved to where the beads put it, AreTomo2 and miss-alignment
+  left 0.439 and 0.431 nm: on this series its gain is the axis position.
+- Such a lane's report reads two fine-alignment QCs: miss-alignment's and that
+  of the alignment it started from. The page is drawn from miss-alignment's,
+  the verdict is the worse of the two, and the other's warnings carry its QC's
+  id.
+
+**What to check instead:** on a series with gold beads, `python3
+scripts/bead_residual.py --project <project> --series <TS>`, which sets every
+fine alignment of the series side by side on the beads (docs/aretomo_backend.md,
+section "Comparing alignments on the beads"). Without beads nothing in the
+pipeline measures it.
+
+**What not to do:** put the moves or the score beside bead or patch residuals;
+read a large common move as a fault, since it is the correction; conclude from
+one series that it finds the tilt axis on lamellae without beads.
+
+**Applies to:** miss-alignment 0.3.0 with its pretrained models, global
+iterations 1 to 4; the report's page since 29 December 2026.
+
+**Source:** RyR1 series 161, max, 28 December 2026 (jobs 4252736 to 4252738),
+read with `scripts/bead_residual.py`; the score in miss-alignment's source
+(`alignment/optimize_global.py`, `alignment/statistics.py`).
 
 ## Questions for reviewers
 

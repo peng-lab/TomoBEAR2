@@ -12,7 +12,7 @@ states about itself is explained below, in
 |---|---|---|
 | [data.md](playbook/data.md) | the data folder, `tomobear init`, `import-tilt-stack` | D-1 to D-9 |
 | [motion.md](playbook/motion.md) | `prepare-tilt-series` (MotionCor3) | M-1 to M-10 |
-| [alignment.md](playbook/alignment.md) | coarse alignment, fiducial seed and tracking, fine alignment (tiltalign, AreTomo2 or AreTomo3) | A-1 to A-13 |
+| [alignment.md](playbook/alignment.md) | coarse alignment, fiducial seed and tracking, fine alignment (tiltalign, AreTomo2 or AreTomo3, refined by miss-alignment) | A-1 to A-14 |
 | [ctf.md](playbook/ctf.md) | `build-ctf-stack`, `estimate-ctf`, `correct-ctf` | C-1 to C-15 |
 | [tomogram.md](playbook/tomogram.md) | `build-final-aligned-stack`, `reconstruct-tomogram` | S-1, R-1 to R-5 |
 | [membranes.md](playbook/membranes.md) | `segment-tomogram` | G-1 to G-4 |
@@ -61,4 +61,4 @@ and the recipes the entries point to are in [rerun_recipes.md](rerun_recipes.md)
 Status: drafts of 7–8 November 2026, under review by the biologists. Each file
 has a review box at its top and questions at its end, which go once the review
 is in. AreTomo alignment (A-8 to A-13) was added on 11 November 2026, from one
-series.
+series, and miss-alignment (A-14) on 29 December 2026, from one series.

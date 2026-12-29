@@ -171,6 +171,17 @@ Nothing in it solves where the axis runs across the frame. Why AreTomo2's is
 smaller is not known. Without beads nothing in the pipeline measures it: one
 series, the RyR1 K3 data at bin 8, 11 December 2026.
 
+miss-alignment, started from AreTomo2's alignment of 161 and moving only its
+shifts (configs/lanes/ryr1-tutorial-161-missalign.toml; max, 28 December 2026),
+left 0.435 nm (rms 0.521): its axis 0.86 nm off where the beads put it, against
+AreTomo2's 3.37, and with the axis moved 0.431 nm, against AreTomo2's 0.439. So
+on 161 it found most of the axis position without the beads, and what it
+changed beyond that evens out: with each axis moved, AreTomo2 is closer on all
+11 views from −42 to −12 deg and miss-alignment on 16 of the 18 from −9 to +42,
+for a reason not known. The beads were in its images, and it may have found
+them: on a lamella without beads it is untested. One series and one run
+(playbook A-14).
+
 ## Lane config
 
 ```toml

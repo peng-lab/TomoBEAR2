@@ -536,6 +536,182 @@ def test_the_report_has_its_pages_for_an_aretomo_alignment(tmp_path: Path) -> No
     assert "could not be shown" not in result.output
 
 
+# --- An alignment refined by miss-alignment, or read back from a Warp XML ---------------
+
+
+def _refined_report(root: Path, backend: str = "miss-alignment") -> SeriesReport:
+    project = _project(root, refined=backend)
+    registry = ArtifactRegistry.load(project / "artifacts.json")
+    return load_series(registry, cli._report_artifacts(registry, _manifest("TS_A"),
+                                                       variant="bin8"))
+
+
+def _numbers_text(page: Figure) -> str:
+    """The numbers panel's text."""
+
+    numbers = page.axes[2]
+    assert numbers.get_title(loc="left") == "In numbers"
+    return numbers.texts[0].get_text()
+
+
+_ARETOMO_QC = "TS_A:qc:fine_alignment:alignment:fine"
+
+
+def test_a_refined_alignment_is_read_from_its_own_qc_and_names_where_it_started(
+    tmp_path: Path,
+) -> None:
+    """ryr1-tutorial's 161 refined by miss-alignment (max, 2026-12-28) got tiltalign's
+    'per-tilt table could not be read'. Its lineage holds two fine-alignment QCs,
+    miss-alignment's and that of AreTomo2's alignment it started from: the page is
+    drawn from the nearer one, and the other's warnings are kept under its name."""
+
+    report = _refined_report(tmp_path)
+
+    info = report.alignment
+    assert info is not None and info.method == "miss-alignment"
+    assert info.residual_nm is None and info.projection_matching is None
+    refinement = info.refinement
+    assert refinement is not None
+    assert refinement.program == "miss-alignment 0.3.0"
+    assert refinement.source_method == "AreTomo2"
+    # AreTomo2's last pass was not under its 2 px, so its QC warned.
+    assert refinement.source_status == "warning"
+    np.testing.assert_allclose(refinement.move_x_nm, [2.0, 2.3, 2.5, 2.7, 3.2])
+    np.testing.assert_allclose(refinement.move_y_nm, [-0.4, -0.3, -0.4, -0.5, -0.4])
+    assert refinement.common_move_nm == pytest.approx((2.54, -0.4))
+    assert [one.iteration for one in refinement.scores] == [1, 2, 3, 4]
+    assert [one.values.tolist() for one in refinement.scores] == [
+        [0.9, 0.8], [0.7, 0.65, 0.6], [0.5], [0.5, 0.45]
+    ]
+    assert [(one.mode, one.downsample) for one in refinement.scores] == [
+        ("anchoring", 3), ("anchoring", 2), ("global", 1), ("global", 1)
+    ]
+    measure = info.per_view_measure()
+    assert measure is not None and measure[1] == "moved"
+    np.testing.assert_allclose(measure[0], [0.54, np.hypot(0.24, 0.1), 0.04,
+                                            np.hypot(0.16, 0.1), 0.66])
+
+    fine = report.qc["fine_alignment"]
+    assert fine.artifact_id == "TS_A:qc:alignment:fine:missalign"
+    assert fine.document["backend"] == "miss-alignment"
+    assert fine.status == "warning"
+    registry = ArtifactRegistry.load(tmp_path / "project" / "artifacts.json")
+    source_warnings = json.loads(registry.get(_ARETOMO_QC).path.read_text())["warnings"]
+    assert source_warnings
+    assert [f"{_ARETOMO_QC}: {one}" for one in source_warnings] == list(fine.warnings)
+
+
+def test_the_nearer_of_two_qcs_of_one_kind_is_read_whatever_the_registry_order(
+    tmp_path: Path,
+) -> None:
+    """The registry keeps parents before children, not one QC before another: a rerun
+    of the AreTomo2 lane can leave its QC after miss-alignment's."""
+
+    project = _project(tmp_path, refined="miss-alignment")
+    registry = ArtifactRegistry.load(project / "artifacts.json")
+    late = ArtifactRegistry.empty()
+    for artifact in registry.artifacts:
+        if artifact.id != _ARETOMO_QC:
+            late.add(artifact)
+    late.add(registry.get(_ARETOMO_QC))
+    qc_ids = [one.id for one in late.by_kind(ArtifactKind.QC)]
+    assert qc_ids.index(_ARETOMO_QC) > qc_ids.index("TS_A:qc:alignment:fine:missalign")
+
+    for one in (registry, late):
+        roots = cli._report_artifacts(one, _manifest("TS_A"), variant="bin8").roots()
+        record = lineage_qc(one, roots)["fine_alignment"]
+        assert record.document["backend"] == "miss-alignment"
+        assert record.status == "warning"
+
+
+def test_the_refined_alignment_page_shows_how_far_each_tilt_moved(tmp_path: Path) -> None:
+    report = _refined_report(tmp_path)
+
+    page = alignment_pages.alignment_page(report)
+
+    text = _page_text(page)
+    for missing in ("could not be read", "not on disk", "no residual file", "last-pass"):
+        assert missing not in text
+    assert "miss-alignment on AreTomo2's alignment · 5 of 5 tilts aligned" in text
+    assert "miss-alignment tracks no points" in text
+    numbers = _numbers_text(page)
+    for line in ("miss-alignment 0.3.0", "Started from AreTomo2's alignment\n  its verdict: WARN",
+                 "Iterations: 4\n  anchoring ÷3, anchoring ÷2, global,\n  global",
+                 "Stack: 5.00 Å per pixel (bin 4)",
+                 "Every tilt's common move:\n  +2.54 nm across the axis\n  -0.40 nm along it",
+                 "Each tilt beyond that:\n  mean 0.34 nm, largest 0.66 nm"):
+        assert line in numbers, line
+    assert "Not refined" not in numbers
+    moves, scores = page.axes[0], page.axes[1]
+    by_label = {line.get_label(): line for line in moves.lines}
+    np.testing.assert_allclose(by_label["x, across the tilt axis"].get_ydata(),
+                               [2.0, 2.3, 2.5, 2.7, 3.2])
+    np.testing.assert_allclose(by_label["x, across the tilt axis"].get_xdata(),
+                               [-37.0, -17.0, 3.0, 23.0, 43.0])
+    np.testing.assert_allclose(by_label["y, along it"].get_ydata(), [-0.4, -0.3, -0.4, -0.5, -0.4])
+    assert by_label["x shared by every tilt, +2.54 nm"].get_ydata()[0] == pytest.approx(2.54)
+    assert by_label["y shared by every tilt, -0.40 nm"].get_ydata()[0] == pytest.approx(-0.4)
+    # The iterations one after another, each labelled with how it ran.
+    np.testing.assert_allclose(np.concatenate([line.get_xdata() for line in scores.lines]),
+                               np.arange(1, 9))
+    np.testing.assert_allclose(np.concatenate([line.get_ydata() for line in scores.lines]),
+                               [0.9, 0.8, 0.7, 0.65, 0.6, 0.5, 0.5, 0.45])
+    labels = [one.get_text() for one in scores.texts]
+    assert labels == ["iteration 1\nanchoring ÷3", "iteration 2\nanchoring ÷2",
+                      "iteration 3\nglobal", "iteration 4\nglobal"]
+
+    tilts = _page_text(alignment_pages.aligned_tilts_page(report))
+    assert "+43.0° · moved 0.66 nm · the largest" in tilts
+
+
+def test_an_alignment_read_back_from_a_warp_xml_has_no_score_to_show(tmp_path: Path) -> None:
+    report = _refined_report(tmp_path, "warp-xml")
+
+    info = report.alignment
+    assert info is not None and info.method == "Warp XML"
+    refinement = info.refinement
+    assert refinement is not None and refinement.scores == ()
+    assert refinement.program == "Warp XML"
+    # z 0 was not refined: no move, and not the largest.
+    assert np.isnan(refinement.move_x_nm[0]) and np.isnan(refinement.move_after_common_nm[0])
+    page = alignment_pages.alignment_page(report)
+    text = _page_text(page)
+    assert "Warp XML on AreTomo2's alignment" in text
+    assert "a Warp XML carries no score" in text
+    assert "import-warp-alignment" in text and "miss-alignment" not in text
+    assert "Not refined, not in its tomogram: -40°" in _numbers_text(page)
+    assert "Iterations" not in _numbers_text(page)
+
+
+def test_the_refined_numbers_stay_on_the_page(tmp_path: Path) -> None:
+    import matplotlib
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    report = _refined_report(tmp_path)
+
+    with matplotlib.rc_context(style.RC):  # type: ignore[arg-type]
+        page = alignment_pages.alignment_page(report)
+        style.tidy_figure_text(page)
+        canvas = FigureCanvasAgg(page)
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        right = max(text.get_window_extent(renderer).x1 for text in page.axes[2].texts)
+
+    assert right <= 0.975 * page.bbox.x1
+
+
+def test_the_report_has_its_pages_for_a_refined_alignment(tmp_path: Path) -> None:
+    project = _project(tmp_path, refined="miss-alignment")
+
+    result = CliRunner().invoke(
+        cli.app, ["report", "--project", str(project), "--variant", "bin8"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "(17 pages)" in result.output
+    assert "could not be shown" not in result.output
+
+
 def test_a_slab_shows_each_pick_at_the_size_of_its_sphere_there() -> None:
     centres = np.asarray([20.0, 23.0, 26.0, 40.0])
 
@@ -890,9 +1066,12 @@ def _scored_report(series: str, strong: int, *, sigma: float | None = _SIGMA) ->
 # --- the synthetic project -------------------------------------------------------------
 
 
-def _project(root: Path, *, aretomo: bool = False, aretomo3: bool = False) -> Path:
+def _project(
+    root: Path, *, aretomo: bool = False, aretomo3: bool = False, refined: str | None = None
+) -> Path:
     """`aretomo`: TS_A aligned by AreTomo2, as its backend registers it, not by beads;
-    `aretomo3` by AreTomo3."""
+    `aretomo3` by AreTomo3; `refined` (a backend of backends/warp_alignment): AreTomo2's
+    alignment refined by it, and everything after made from the refined one."""
 
     project = root / "project"
     (project / "manifests").mkdir(parents=True)
@@ -901,7 +1080,7 @@ def _project(root: Path, *, aretomo: bool = False, aretomo3: bool = False) -> Pa
             _manifest(series).model_dump_json(indent=1)
         )
     registry = ArtifactRegistry.empty()
-    _full_series(project, registry, aretomo=aretomo, aretomo3=aretomo3)
+    _full_series(project, registry, aretomo=aretomo, aretomo3=aretomo3, refined=refined)
     _tomogram_only(project, registry)
     registry.write(project / "artifacts.json")
     return project
@@ -928,14 +1107,17 @@ def _manifest(series: str) -> TiltSeriesManifest:
 
 
 def _full_series(
-    project: Path, registry: ArtifactRegistry, *, aretomo: bool = False, aretomo3: bool = False
+    project: Path, registry: ArtifactRegistry, *, aretomo: bool = False, aretomo3: bool = False,
+    refined: str | None = None,
 ) -> None:
     series = "TS_A"
     rng = np.random.default_rng(11)
     out = project / series
     out.mkdir()
     alignment = (_aretomo_alignment(out, series, registry, aretomo3=aretomo3)
-                 if aretomo or aretomo3 else _bead_alignment(out, series, registry, rng))
+                 if aretomo or aretomo3 or refined else _bead_alignment(out, series, registry, rng))
+    if refined is not None:
+        alignment = _refined_alignment(out, series, registry, alignment, backend=refined)
     _after_alignment(out, series, registry, rng, alignment)
 
 
@@ -1020,6 +1202,75 @@ def _aretomo_alignment(
         rotation_scores=[0.91], residual_warning_nm=0.8, residual_failure_nm=1.5,
     )
     _qc(registry, out, series, "fine_alignment", alignment.id, report.model_dump(mode="json"))
+    return alignment
+
+
+# Each view's move (x, y) in nm, by z value, as backends/warp_alignment's shift_report
+# records it; z 0 is left out of the Warp XML's refinement (not in its tomogram).
+_REFINED_MOVES = {0: (2.0, -0.4), 1: (2.3, -0.3), 2: (2.5, -0.4), 3: (2.7, -0.5), 4: (3.2, -0.4)}
+# miss-alignment's loss files as its statistics.py writes them, keyed as miss_align keeps
+# them; out of order, and iter3 with only its final loss.
+_LOSSES = {
+    "iter2": {"tilt_series": "TS_A", "final_loss": 0.6, "all_loss_values": [0.7, 0.65, 0.6],
+              "n_optimization_steps": 3},
+    "iter1": {"tilt_series": "TS_A", "final_loss": 0.8, "all_loss_values": [0.9, 0.8],
+              "n_optimization_steps": 2},
+    "iter3": {"tilt_series": "TS_A", "final_loss": 0.5},
+    "iter4": {"tilt_series": "TS_A", "final_loss": 0.45, "all_loss_values": [0.5, 0.45],
+              "n_optimization_steps": 2},
+}
+
+
+def _refined_alignment(
+    out: Path, series: str, registry: ArtifactRegistry, source: Artifact, *, backend: str
+) -> Artifact:
+    """`source` refined as backends/warp_alignment registers it: its own labelled alignment,
+    whose only parent is the alignment it started from, and its own fine-alignment QC."""
+
+    from tomobear.backends.warp_alignment import GLOBAL_SCHEDULE
+
+    label = "missalign" if backend == "miss-alignment" else "warp"
+    started = TiltAlignment.model_validate_json(source.path.read_text())
+    path = out / f"fine_{label}_alignment.json"
+    path.write_text(started.model_copy(update={"backend": backend}).model_dump_json())
+    parameters: dict[str, object] = {
+        "backend": backend, "stage": "fine", "excluded_z_values": [],
+        "source_alignment_id": source.id, "source_tomogram_id": f"{series}:tomogram:fine:x",
+        "raw_pixel_spacing_angstrom": 1.25,
+    }
+    if backend == "miss-alignment":
+        parameters["miss_alignment_schedule"] = [dict(step) for step in GLOBAL_SCHEDULE]
+    alignment = _artifact(
+        f"{series}:alignment:fine:{label}", ArtifactKind.ALIGNMENT, path, series,
+        parents=[source.id], variant=label, parameters=parameters,
+        software_versions={"miss-alignment": "0.3.0"} if backend == "miss-alignment" else {},
+    )
+    registry.add(alignment)
+    refined = sorted(_REFINED_MOVES) if backend == "miss-alignment" else [1, 2, 3, 4]
+    moves = np.asarray([_REFINED_MOVES[z] for z in refined])
+    common = moves.mean(axis=0)
+    after = np.linalg.norm(moves - common, axis=1)
+    document: dict[str, object] = {
+        "tilt_series_id": series, "backend": backend, "status": "pass", "warnings": [],
+        "source_alignment_id": source.id, "stack_binning": 4, "stack_pixel_angstrom": 5.0,
+        "views_refined": len(refined),
+        "views_kept_z_values": sorted(set(_REFINED_MOVES) - set(refined)),
+        "common_move_nm": [float(common[0]), float(common[1])],
+        "view_move_mean_nm": float(after.mean()), "view_move_max_nm": float(after.max()),
+        "per_view": [
+            {"z_value": z, "tilt_angle_deg": _ANGLES[z] + _ARETOMO_OFFSET,
+             "move_x_nm": dx, "move_y_nm": dy, "move_after_common_nm": float(r)}
+            for z, (dx, dy), r in zip(refined, moves.tolist(), after, strict=True)
+        ],
+    }
+    if backend == "miss-alignment":
+        document |= {"miss_alignment_iterations": 4, "miss_alignment_losses": _LOSSES}
+    qc_path = _write_json(out / f"fine_alignment_{label}_qc.json", document)
+    registry.add(Artifact(
+        id=f"{series}:qc:alignment:fine:{label}", kind=ArtifactKind.QC, path=qc_path,
+        parent_ids=[alignment.id],
+        parameters={"qc_type": "fine_alignment", "tilt_series_id": series, "status": "pass"},
+    ))
     return alignment
 
 
