@@ -164,7 +164,12 @@ tomobear train-restoration ... --method isonet2-n2n --name second \
 
    The paper names neither its 15 tomograms nor whether they were halves,
    nor what the masks were made from, nor whether the final refine started
-   from the first network. mw_weight acts only in `isonet2-n2n`.
+   from the first network. mw_weight acts only in `isonet2-n2n`. Read again
+   on 2026-12-30, it also does not state the IsoNet2 version (only the
+   GitHub repository), whether the tomograms were phase flipped, or the first
+   refine's epochs (its general method gives about 50 to 100). In general it
+   makes halves from even and odd frames or from interleaved tilts, and it
+   recommends frames where possible. For 11830 it does not say which.
 
 The full-tomogram mode stays as the permanent path for data without halves.
 
