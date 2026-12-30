@@ -208,7 +208,7 @@ the second refine takes 128), and the paper does not say it continued one.
   tomogram of another tomogram; a mask of another shape; and a mask with no
   voxel cube_size / 2 or more from the faces, where refine could draw nothing.
 
-Not run on real data yet.
+First run on real data: job 4261157, 2026-12-30 (below).
 
 ## Float16 training and the cube size
 
@@ -472,6 +472,81 @@ bin4 tomogram beside its n2n volume:
   filled, and in P17 straight diagonals cross the whole side view from the
   dense object at its top left. They are faint in the tomogram before n2n
   too, so n2n did not make them; it took away the noise that hid them.
+
+## The second refine: masks, mw_weight 200, cube 128 (2026-12-30)
+
+Job 4261157 (code 3c936db) ran on max020, on one A40, with name
+`n2n-mito-bin4-masked`. It used the same six series and halves as the first
+run. The settings were the paper's final refine: method `isonet2-n2n`,
+mw_weight 200, cube 128, B-factor 0, 100 subtomograms per tomogram (600 in
+all, where the paper has 1500 over 15 tomograms), 100 epochs, and masks from
+what `n2n-mito-bin4` restored (`--mask-from`, density 50, std 50, z_crop
+0.2). It trained anew, not from the first network.
+
+- **The masks.** make_mask ran on all six, and every row of the STAR named
+  its mask. They keep 27 to 34% of each volume: P35 26.9%, P15/2022 29.9%,
+  P8 30.1%, P17/2022 30.1%, P17 30.2% and P6 33.5%.
+- **What refine was told.** `--mw_weight 200 --cube_size 128 --CTF_mode
+  network --isCTFflipped True --mixed_precision True`, as asked.
+- **Time.** Training took 28694 s (7 h 58 min, 4.0 times the first run).
+  Restoring took 288 to 306 s per series, and QC passed on all six.
+- **The frame against the first run.** `compare_tomograms.py`
+  (`outputs/chlamy/reports/n2n-mito-bin4-stage1-stage2.pdf`) found all six
+  not turned, not shifted in plane and of the same hand. The depth offset was
+  +1 voxel on P6, P8, P17 and P15/2022, 0 on P35, and −3 on P17/2022, the
+  weakest pair (mean slab correlation 0.28). The slab correlation cannot tell
+  a shift from a change in the objects' depth profile, which is what this
+  refine is meant to change, so the offsets are not followed up. P6's
+  in-plane match is marked uncertain by the 1.5 ratio rule (0.905 against
+  0.649), though both volumes come from one input.
+
+**By eye**, stage 1 against stage 2. Each volume has its own grey scale, so
+"stands out" is relative to its own background.
+
+- Membranes, cristae and ribosomes are sharper and darker.
+- The broad light and dark patches of stage 1 are gone. Empty regions (the
+  mitochondrial matrix, gaps in the cytoplasm, outside the lamella) are now a
+  fine grain. The faint texture in stage 1's matrix is gone too; whether it
+  was structure or noise is not known.
+- In the side views, ribosomes and other dense objects are still drawn out
+  along the (tilted) beam axis, as in stage 1. This shows best in P8 and
+  P17/2022. Only the X-shaped tails around them are weaker.
+- The streaks along the highest tilts remain. In P6 they stand out more than
+  in stage 1 and run to the top and bottom of the volume, beyond the
+  lamella, so they are not material.
+
+**The wedge readout.** It is the same readout as for the first run, against
+the same tomograms: log power relative to 'both' in 0.05 to 0.2
+cycles/voxel. Since the 'before' column is the same for both runs, the
+difference of the changes is the difference between the two restored
+volumes.
+
+| series | recorded, 1 → 2 | missing, 1 → 2 | neither, 1 → 2 |
+|---|---|---|---|
+| P6 | −0.12 → +0.09 | +1.95 → +1.09 | +3.24 → +2.10 |
+| P8 | −0.19 → −0.06 | +0.89 → +0.25 | +3.08 → +1.77 |
+| P17 | −0.33 → −0.15 | +1.80 → +0.87 | +2.96 → +1.67 |
+| P35 | too symmetric to tell the sides | | +2.91 → +1.60 |
+| P15/2022 | −0.03 → +0.34 | +1.82 → +0.93 | +3.04 → +1.84 |
+| P17/2022 | −0.28 → +0.04 | +1.44 → +0.66 | +3.16 → +1.88 |
+
+Relative to 'both', stage 2 left 'neither' 1.1 to 1.3 log units lower than
+stage 1, on all six. That is about 4 to 6% of the power of 'both', against 13
+to 19% after stage 1 and 0.5 to 0.9% before. 'missing' is 0.6 to 0.9 lower.
+This is the opposite of what a weight of 200 on the wedge loss is meant to
+do. The readout cannot tell whether stage 2 filled less, or kept more power
+in 'both'. In a back-projection, noise lies only where views were recorded,
+so noise left in raises 'both' and not 'neither'. The fine grain in the empty
+regions fits the second reading. Either way, neither the readout nor the
+pages show stage 2 filling the wedge more than stage 1.
+
+`isonet2_wedge_fill.py --against` does not help here. It compares the size
+of the change on 'recorded', for the mirrored-range control.
+
+Still different from the paper: 6 tomograms and 600 subtomograms against 15
+and 1500, our CTF-corrected tomograms with `--isCTFflipped True` (Anna's
+default), masks from the first run's restored volumes, and a second refine
+trained anew. The paper states neither of the last two.
 
 ## Not done
 
