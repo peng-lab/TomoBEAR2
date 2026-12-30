@@ -54,6 +54,46 @@ time = "16:00:00"
 sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
           "--cpus-per-task=8", "--mem=64G"]
 
+# The consensus in C6 that the classification starts from, as the RELION
+# tutorial's Refine3D before its Class3D (docs/hiv_relion_tutorial.md). All the
+# particles of the five series, 26415 of 64 px, are about 28 GB: a whole A100,
+# not a MIG slice. Submit it alone: submit_lanes.py --from-stage mra.
+[[run.stage]]
+name = "mra"
+from = "mra"
+until = "mra"
+time = "1-00:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_80gb:1",
+          "--cpus-per-task=8", "--mem=128G"]
+
+# One channel refined in C6 from the average of every particle at its pick
+# (Anna, 30 December 2026). The tutorial's Refine3D starts from all its picks
+# reconstructed in C6 and filtered to 60 A, with a 230 A mask; it searched wider
+# first because its sphere picks knew only the normal, where pytom's give a whole
+# pose, so here every round is a local cone. It ends at 1.1 x Nyquist, 11.9 A at
+# 5.4 A/px; the tutorial went on at bin2. Duplicates are left for RELION, as since
+# 7 December 2026; the tutorial removed those closer than 30 A here.
+#
+# The axis: C6 turns each reference about the box's z axis, and the particles'
+# average has its axis off it, through the centre + (-0.30, -0.70) voxels and
+# tilted 2.3 deg: scripts/rotational_symmetry.py on the start average (job
+# 45678884, Munich, 30 December 2026; the same to 0.01 voxel with spheres of 16,
+# 21 and 23 px about voxel 32 as with the 250 A mask about 31.5). The job wrote
+# that average moved onto the box axis, the reference below:
+# symmetry_axis_offset_px moves the particles by the same amount, and a 'map'
+# seed is read as it is. The tilt is left to the first round's 72 deg cone; at
+# its 58 A low-pass it moves the mask's top and bottom by under a voxel.
+[mra]
+name = "bin8-n6000-c6"
+seeds = ["map"]
+reference = "outputs/hiv5/averages/TS_01_and_4_more/TS_01_and_4_more_dynamo-average_bin8-n6000-start_centred.mrc"
+symmetry = "c6"
+symmetry_axis_offset_px = [-0.30, -0.70]
+global_rounds = 0
+first_lowpass_angstrom = 60.0
+# 230 A, the tutorial's mask, at 5.4 A/px (227 A).
+mask_radius_px = 21
+
 [template]
 emdb_id = "EMD-2638"
 mask_radius_px = 12

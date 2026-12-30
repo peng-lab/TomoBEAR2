@@ -1,0 +1,137 @@
+# gag5-bin8-n6000.toml with the classification in place of its consensus: the
+# RELION tutorial's Class3D (docs/hiv_relion_tutorial.md, Class3D/job017) as our
+# MRA can take it, on the consensus run bin8-n6000-c6 (Anna, 30 December 2026).
+# Everything but [mra] is that lane's; submit only the MRA, after the consensus:
+#   python3 scripts/submit_lanes.py --dry-run configs/lanes/gag5-bin8-n6000-k9.toml --from-stage mra
+#
+# The lane's own header follows.
+#
+# Lane C'', HIV-1 Gag on EMPIAR-10164: gag5-bin8's masked search again, in its
+# tomograms, for 6000 picks a series instead of 3600. These are the picks the
+# from-movies line takes on to classification and RELION (Anna, 29 December 2026).
+#
+# The count was read, not taken from the lab's rule. The first N of 10000 picks
+# per series, extracted with this lane's mask from gag-bin8-nomask's kept scores
+# (scripts/pick_count_extract.py, jobs 45611497 and 45642545, 28-29 December
+# 2026), were read for the Gag lattice (scripts/lattice_neighbours.py): picks at
+# the 78 A spacing stay above random packing up to about 9000 (TS_01), 5500
+# (TS_03), 8500 (TS_43), 6500 (TS_45) and 6000 (TS_54), and their six-fold order
+# by rank flattens by 2000 to 5000. 6000 keeps all the ordered picks of every
+# series. pick-particles takes twice the count expected, so 3000 below is not an
+# expectation of particles but what gives 6000. pytom's one-false-positive
+# cut-off would have kept 4 picks in TS_54 and 311 in TS_01: no floor, as
+# gag5-bin8 has none.
+#
+# The mask is gag5-bin8's, MemBrain-seg's segmentation grown by 40 px. There is
+# no membrane in these VLPs (immature dMACANC Gag assembled in vitro): MemBrain
+# segments the Gag shell itself. Over that shell the grown mask drops the top
+# views only in TS_54, 51 of its 77 picks near the poles (scripts/mask_vlp_caps.py
+# over +55 +- 50 A, 29 December 2026); kept as is for all five (Anna).
+#
+# Every other value is gag5-bin8's, gag-bin8.toml explains each. The search runs
+# with pick-particles' fixed seed (321, since 29 December 2026), where gag5-bin8
+# and gag-bin8-nomask drew their own: these picks are not the first 6000 of the
+# count's lists, only the same search drawn again (playbook P-12).
+#
+# This lane reads gag5-bin8's tomograms and membranes under its label ([lane]
+# tomogram_variant), its chain begins at prepare-template, and nothing before
+# picking runs again. Its outputs carry its own label, bin8-n6000: gag5-bin8's
+# picks and particles under bin8 are not touched.
+
+[lane]
+name = "gag5-bin8-n6000"
+input = "tomograms"
+# gag5-bin8's [lane] variant: the label of the tomograms and membranes searched.
+tomogram_variant = "bin8"
+variant = "bin8-n6000"
+
+[run]
+project = "outputs/hiv5"
+series = ["TS_01", "TS_03", "TS_43", "TS_45", "TS_54"]
+
+# Template, search and extraction, one series after another in one job.
+# pick-particles took 111-119 min a series for 3600 picks, with the mask and
+# without (step_timings.jsonl, 22-28 December 2026), of which pytom's extraction
+# is about 0.47 s a pick: 2400 more add about 19 min. About 2.5 h a series with
+# the template and the particles, 12-13 h for five, under the 16 h limit.
+[[run.stage]]
+name = "gpu"
+from = "prepare-template"
+until = "extract-particles"
+time = "16:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_3g.20gb:1",
+          "--cpus-per-task=8", "--mem=64G"]
+
+# The classification, on a whole A100 as the consensus. Nine channels search
+# about nine times as long an iteration as its one, and there are 25: the time
+# and the GPUs are to be set from the consensus' own iterations before this is
+# submitted. A run cut by the limit resumes (scripts/mra_port_run.sbatch).
+[[run.stage]]
+name = "mra"
+from = "mra"
+until = "mra"
+time = "1-00:00:00"
+sbatch = ["--partition=gpu_p", "--qos=gpu_normal", "--gres=gpu:a100_80gb:1",
+          "--cpus-per-task=8", "--mem=128G"]
+
+# Class3D: 9 classes in C1, 25 iterations, local searches about the consensus
+# poses (HEALPix order 4, 3.75 deg, a prior of 1.67 deg), shifts of 5 px of 2.7 A
+# about where each particle is, a 230 A mask, the consensus filtered to 60 A for
+# every class at the start. Here: 9 subset seeds, nearly every particle in one of
+# them, as Class3D's random start splits them all; the consensus' poses; cones 3
+# steps of 3.75 deg wide (+-5.6 deg), refined once to 1.9 deg; 3 px (16 A) from the
+# previous shift; 5 rounds of 5 iterations, 60 A to 1.1 x Nyquist (11.9 A), where
+# RELION sets each iteration's resolution itself. What cannot be the same: Class3D
+# shares a particle between classes by likelihood (tau2_fudge 1), the MRA gives it
+# to the class it correlates with best. Classes are chosen by hand afterwards, as
+# the tutorial kept its classes 1 and 5.
+[mra]
+name = "bin8-n6000-c6-k9"
+from_run = "bin8-n6000-c6"
+from_classes = [1]
+seeds = ["subset", "subset", "subset", "subset", "subset", "subset", "subset", "subset",
+         "subset"]
+# 9 x 2900 of the 26415 particles.
+subset_particles = 2900
+global_rounds = 0
+rounds = 5
+iterations = 5
+first_lowpass_angstrom = 60.0
+angular_step_deg = 3.75
+cone_steps = 3
+refine_levels = 1
+shift_limit_px = 3
+shift_centre = "previous"
+mask_radius_px = 21
+
+[template]
+emdb_id = "EMD-2638"
+mask_radius_px = 12
+box_size_px = 28
+low_pass_angstrom = 10.8
+
+[pick]
+particle_diameter_angstrom = 130.0
+extract_particle_diameter_angstrom = 80.0
+# The one change from gag5-bin8: 6000 picks a series (see the header).
+expected_particles_per_tomogram = 3000
+tophat_filter = false
+low_pass_angstrom = 20.0
+random_phase_correction = true
+per_tilt_weighting = true
+spectral_whitening = true
+gpu_ids = "0"
+volume_split = "2,2,1"
+# gag5-bin8's membranes, read by its label: a lane in another lane's tomograms
+# searches the whole volume unless told otherwise.
+use_segmentation_mask = true
+segmentation_mask_dilation_px = 40
+
+[extract]
+box_size_px = 64
+
+[executables]
+pytom_create_template = "$PYTOMO_MP_DIR/pytom_create_template.py"
+pytom_create_mask = "$PYTOMO_MP_DIR/pytom_create_mask.py"
+pytom_match_template = "$PYTOMO_MP_DIR/pytom_match_template.py"
+pytom_extract_candidates = "$PYTOMO_MP_DIR/pytom_extract_candidates.py"
