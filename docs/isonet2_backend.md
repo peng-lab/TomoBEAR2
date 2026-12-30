@@ -540,8 +540,46 @@ so noise left in raises 'both' and not 'neither'. The fine grain in the empty
 regions fits the second reading. Either way, neither the readout nor the
 pages show stage 2 filling the wedge more than stage 1.
 
-`isonet2_wedge_fill.py --against` does not help here. It compares the size
-of the change on 'recorded', for the mirrored-range control.
+`isonet2_wedge_fill.py --against` (run 2026-12-30) does not answer this. It
+compares the size of the change on 'recorded', which between two true-range
+runs is what training alone changes. Stage 1 minus stage 2 was +0.035 on P6,
++0.13 on P8, +0.18 on P17, +0.21 on P17/2022 and −0.32 on P15/2022, each
+beyond its noise. The P6 mirror changed 'recorded' by 2.96 (above), though
+in method `isonet2`, not `isonet2-n2n`.
+
+### Against the paper's figure (2026-12-30)
+
+The paper shows 11830 in slices in one place only: Extended Data Fig. 6a,
+orthogonal XY, XZ and YZ slices of one of its 15 tomograms, without saying
+which. It is not obviously one of our six. Its XY slice, scaled to our pages,
+correlates with our 18 stage-1 slabs at best 0.08 (median 0.05 over all slabs,
+orientations and four scales), and the layouts do not match by eye. The test
+is weak: our pages' slabs are at other depths.
+
+In its side views ribosomes are compact dots, membranes run in many
+directions, among them a nearly flat one along the lamella in YZ, and no
+streaks show. The dark blobs were measured the same way on its side views and
+on our stage 1 and stage 2 XZ panels, at our pages' 3 nm per pixel (its scale
+bar gives 1 nm per pixel). A blob is a group of 3 to 45 connected pixels below
+the 3rd percentile of the image, with slow gradients removed. Each blob gives
+the ratio of its principal axes and the direction of its long axis.
+
+| side view | blobs | axis ratio, median | long axis within 30° of z |
+|---|---|---|---|
+| paper XZ | 28 | 1.73 | 50% |
+| paper YZ | 26 | 2.05 | 46% |
+| ours, stage 1, six series | 274 | 2.62 | 82% |
+| ours, stage 2, six series | 240 | 2.62 | 83% |
+
+Random directions would put 33% within 30° of z. These numbers are rough:
+one tomogram chosen for display against six, and a JPEG against our PDF
+panels. But by eye and by them, our side views are clearly more drawn out
+along z. That meets Anna's condition for comparing with the authors' route
+(unflipped tomograms, `isCTFflipped False`).
+
+The paper's ResMap (Extended Data Fig. 8) ran on a 128-pixel crop around ATP
+synthase on a crista, with the contrast inverted. Most of its voxels lie at
+29 to 41 Å, and the most common value is 32 Å.
 
 Still different from the paper: 6 tomograms and 600 subtomograms against 15
 and 1500, our CTF-corrected tomograms with `--isCTFflipped True` (Anna's
