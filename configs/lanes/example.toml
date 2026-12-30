@@ -131,7 +131,9 @@ storage_policy = "working"
 # Falcon `.gain` TIFF for EER), and its rotation (0-3) and flip (0-2) relative to
 # the movies, as MotionCor3 defines them. Left unset, gain_flip is 1 for a
 # Falcon `.gain` with EER movies (MotionCor3 reads it upside down against their
-# frames; measured on EMPIAR-11830) and 0 otherwise.
+# frames; measured on EMPIAR-11830) and 0 otherwise. Series from sessions with
+# different gains can share a lane: {series} in gain_reference becomes each
+# series' id, so a link per series, named after it, gives each its own gain.
 # gain_reference = "data/my-dataset/gain.mrc"
 # gain_rotation = 0
 # gain_flip = 0

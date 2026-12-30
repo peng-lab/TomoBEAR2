@@ -585,9 +585,13 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
     # Without its gain reference MotionCor3 fails after the queue wait.
     gain = cfg.get("motion", {}).get("gain_reference")
     if "prepare-tilt-series" in steps and isinstance(gain, str):
-        path = os.path.expandvars(gain)
-        if "$" not in path and not (ROOT / path).is_file():
-            found.append(f"[motion] gain_reference: no file {ROOT / path}")
+        # With {series} each series has a gain of its own (run_series.gain_path):
+        # every series the lane names, or its project holds, is checked.
+        each = (lane.series or project_series(lane.project)) if "{series}" in gain else ("",)
+        for series in each:
+            path = os.path.expandvars(run_series.gain_path(gain, series))
+            if "$" not in path and not (ROOT / path).is_file():
+                found.append(f"[motion] gain_reference: no file {ROOT / path}")
     found += emdb_cache_problems(cfg, lane, steps)
     program = {"aretomo": "AreTomo2", "miss-alignment": "miss-alignment"}.get(
         cfg.get("fine_align", {}).get("backend")

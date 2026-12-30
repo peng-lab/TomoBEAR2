@@ -87,6 +87,22 @@ def flag(name: str, value: Any) -> Command:
     return [f"--{name}", str(value)]
 
 
+def gain_path(value: str | None, series: str) -> str | None:
+    """`[motion] gain_reference` for one series: `{series}` in it becomes the series
+    id, so that one lane can give each series the gain of its own session, through
+    a link per series named after it. A path without `{series}` is every series'
+    gain, as written.
+
+    Replaced, not formatted: other braces in a path stay as they are. EMPIAR-11830
+    keeps one gain per session; the 27 sessions of its ribosome benchmark hold 7
+    gains among them (listing of 30 December 2026), and its 100 series share a lane.
+    """
+
+    if value is None:
+        return None
+    return value.replace("{series}", series)
+
+
 def registered_size_bytes(project: Path) -> int:
     """What the project's artifacts occupy as its registry records them, for the
     per-step delta; 0 before the registry exists.
@@ -814,7 +830,7 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
                  *flag("motioncor3-patch-x", motion.get("patch_x")),
                  *flag("motioncor3-patch-y", motion.get("patch_y")),
                  *flag("motioncor3-pixel-size", motion.get("pixel_size_angstrom")),
-                 *flag("motioncor3-gain", motion.get("gain_reference")),
+                 *flag("motioncor3-gain", gain_path(motion.get("gain_reference"), series)),
                  *flag("motioncor3-gain-rotation", motion.get("gain_rotation")),
                  *flag("motioncor3-gain-flip", motion.get("gain_flip")),
                  *flag("motioncor3-ftbin", motion.get("ftbin")),

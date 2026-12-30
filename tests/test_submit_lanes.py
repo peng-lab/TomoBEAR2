@@ -1223,15 +1223,18 @@ def _tiff_frames(folder: Path, series: str) -> None:
                          np.zeros((2, 4, 4), dtype=np.uint16), photometric="minisblack")
 
 
-def _ryr1_lane(lane: Path, monkeypatch, gain: Path, series: str | None = None) -> Path:
+def _ryr1_lane(lane: Path, monkeypatch, gain: Path,
+               series: str | tuple[str, ...] | None = None) -> Path:
     """ryr1-bin8 moved onto TIFF frames of series 1 and the gain `gain`, for a
     project not made yet, asking for `series` or, without it, every one init finds."""
     frames = lane.parent / "frames"
     _tiff_frames(frames, "1")
     text = (ROOT / "configs" / "lanes" / "ryr1-bin8.toml").read_text()
     project = f'project = "{lane.parent / "ryr1-project"}"'
+    listed = (series,) if isinstance(series, str) else series
     for pattern, value in (
-        (r'^project = ".*"$', project + (f'\nseries = ["{series}"]' if series else "")),
+        (r'^project = ".*"$',
+         project + (f"\nseries = {json.dumps(list(listed))}" if listed else "")),
         (r'^frames = ".*"$', f'frames = "{frames}"\npixel_size_angstrom = 1.35'),
         (r'^gain_reference = ".*"$', f'gain_reference = "{gain}"'),
     ):
@@ -1278,6 +1281,41 @@ def test_a_missing_gain_reference_is_refused_where_motion_correction_runs(
     # A submission from a later stage runs no motion correction, and needs no gain.
     code, _, err = _run(capsys, config, "--dry-run", "--from-stage", "align")
     assert code == 0 and "[motion] gain_reference" not in err
+
+
+def test_a_gain_reference_naming_the_series_is_looked_for_once_per_series(
+        lane, monkeypatch, capsys):
+    """EMPIAR-11830 keeps a gain per session, and one lane takes series of 27
+    sessions: `{series}` names a link per series, each checked before the queue."""
+    gains = lane.parent / "gains"
+    config = _ryr1_lane(lane, monkeypatch, gains / "{series}.gain", series=("1", "2"))
+    _tiff_frames(lane.parent / "frames", "2")
+    gains.mkdir()
+    (gains / "1.gain").write_bytes(b"")
+    code, _, err = _run(capsys, config, "--dry-run")
+    assert code == 0
+    refusals = [line for line in err.splitlines() if "[motion] gain_reference" in line]
+    assert refusals == [f"would refuse: {config}: [motion] gain_reference: no file "
+                        f"{gains / '2.gain'}"]
+    (gains / "2.gain").write_bytes(b"")
+    code, _, err = _run(capsys, config, "--dry-run")
+    assert code == 0 and "[motion] gain_reference" not in err
+
+
+def test_a_lane_naming_no_series_looks_for_the_gain_of_each_series_its_project_holds(
+        lane, monkeypatch, capsys):
+    gains = lane.parent / "gains"
+    config = _ryr1_lane(lane, monkeypatch, gains / "{series}.gain")
+    manifests = lane.parent / "ryr1-project" / "manifests"
+    manifests.mkdir(parents=True)
+    for series in ("1", "2"):
+        (manifests / f"{series}.json").write_text("{}")
+    gains.mkdir()
+    (gains / "2.gain").write_bytes(b"")
+    code, _, err = _run(capsys, config, "--dry-run")
+    refusals = [line for line in err.splitlines() if "[motion] gain_reference" in line]
+    assert refusals == [f"would refuse: {config}: [motion] gain_reference: no file "
+                        f"{gains / '1.gain'}"]
 
 
 def test_a_template_missing_from_the_projects_emdb_cache_is_refused_before_the_queue(

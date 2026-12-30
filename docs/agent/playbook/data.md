@@ -355,14 +355,20 @@ and date. An EER movie's metadata names the gain used at acquisition, which may
 not be the one deposited.
 
 **Causes, common to rare:**
-1. One gain per session. EMPIAR-11830 deposits 34 of them, and its EER metadata
-   names a different (acquisition-time) gain than the one deposited for the same
-   session.
+1. One gain per session. EMPIAR-11830 keeps one in each session's `gainref/`,
+   and its EER metadata names a different (acquisition-time) gain than the one
+   deposited for the same session. The folders repeat files: the 27 sessions of
+   the ribosome benchmark hold 7 gains among them, each copy with the same name
+   and the same size in bytes (listing of 30 December 2026). A gain is not
+   always from the session's own days: 06022023's is from July 2022.
 2. A gain of the right session in the wrong orientation. That belongs to motion
    correction: see M-3 in [motion.md](motion.md).
 
-**What to try:** one `[motion] gain_reference` per session. Series from sessions
-with different gains go into different lanes or projects.
+**What to try:** a link per series, named after it, to the gain of its session,
+and `gain_reference = "<folder>/{series}.gain"`: `{series}` becomes each series'
+id, and the dry run looks for every series' link. Keep the gain's suffix on the
+link: a `.gain` with EER movies sets the default flip (M-3). Otherwise one lane
+per gain.
 
 **When to stop and ask someone:** when the session of a series is not known.
 

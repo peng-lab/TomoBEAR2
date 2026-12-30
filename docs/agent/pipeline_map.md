@@ -282,7 +282,8 @@ Motion correction, then the tilt stack from the corrected sums.
   `--storage-policy`; `gpu` → `--motioncor3-gpu`; `patch_x`, `patch_y` →
   `--motioncor3-patch-x`, `--motioncor3-patch-y`; `pixel_size_angstrom` →
   `--motioncor3-pixel-size`; `gain_reference`, `gain_rotation`, `gain_flip` →
-  `--motioncor3-gain`, `--motioncor3-gain-rotation`, `--motioncor3-gain-flip`;
+  `--motioncor3-gain`, `--motioncor3-gain-rotation`, `--motioncor3-gain-flip`
+  (`{series}` in `gain_reference` becomes the series id: a gain per series);
   `ftbin` → `--motioncor3-ftbin`; `[executables] motioncor3` →
   `--motioncor3-executable`. With MotionCor3, `--device cuda` is always added.
 - Writes: `corrected/<TS>/` (one sum per tilt), `stacks/<TS>/` (the tilt

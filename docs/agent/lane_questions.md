@@ -136,7 +136,9 @@ the person and the date as its source.
      which classes the filter would drop.
 5. **Only if no card says it: are the movies gain-corrected? If not, which file
    is the gain reference, and how is it rotated and flipped?** This fills
-   `[motion] gain_reference`, `gain_rotation` and `gain_flip`.
+   `[motion] gain_reference`, `gain_rotation` and `gain_flip`. When the
+   series come from sessions with different gains, `{series}` in
+   `gain_reference` names a link per series to its session's gain (D-9).
    `show_folder.py` names the files that look like a gain, by their name only.
 6. **Only if no card says it: the spherical aberration, Cs, in mm.** This fills
    `[ctf] spherical_aberration_mm`.

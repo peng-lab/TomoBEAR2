@@ -495,6 +495,19 @@ def test_a_gain_reference_reaches_motion_correction():
     _assert_valid_commands(config, "gain")
 
 
+def test_a_gain_reference_may_name_the_series():
+    """EMPIAR-11830 keeps a gain per session; one lane gives each series its own
+    through a link per series. Other braces in the path are left as they are."""
+    config = _lane("gag-bin8")
+    config["motion"]["gain_reference"] = "data/{{x}}/by_series/{series}.gain"
+    for series in ("TS_01", "TS_03"):
+        command = dict(run_series.build_steps(config, Path("p"), series))["prepare-tilt-series"]
+        assert command[command.index("--motioncor3-gain") + 1] == (
+            f"data/{{{{x}}}}/by_series/{series}.gain")
+    assert run_series.gain_path("data/{other}/gain.mrc", "TS_01") == "data/{other}/gain.mrc"
+    assert run_series.gain_path(None, "TS_01") is None
+
+
 def test_a_missing_section_is_named():
     config = _lane("ribo-bin8")
     del config["ctf"]
