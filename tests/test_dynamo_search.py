@@ -216,7 +216,8 @@ def test_invalid_volumes_are_refused(bad):
         {"shift_limit": 0},
         {"refine": 1.5},
         {"low": float("nan")},
-        {"refine_factor": 1},
+        {"refine_factor": 0},
+        {"refine": -1},
         {"area_search_modus": 0},
         {"area_search_modus": 3},
         {"area_search_modus": 2.0},
@@ -1203,3 +1204,267 @@ def test_coordinates_in_double_give_the_mex_s_values(angles, shift, reached, tot
     assert float(values[valid].sum()) == pytest.approx(total, rel=1e-12)
     values, valid = core.resample(volume, angles, shift)
     assert float(values[valid].sum()) != pytest.approx(total, rel=1e-9)
+
+
+def test_a_refinement_level_halves_the_step_whatever_the_factor():
+    # dynamo__multigrid_convention.m (1.1.511 and 1.1.591): the next range is the factor
+    # times this step, a range of 0 stays 0, and the step is halved, not divided by the
+    # factor.
+    assert core.next_level(30.0, 10.0, 20.0, 4.0, 1.5) == (15.0, 5.0, 6.0, 2.0)
+    assert core.next_level(0.0, 10.0, 360.0, 5.0, 2.0) == (0.0, 5.0, 10.0, 2.5)
+    assert core.next_level(12.0, 6.0, 0.0, 6.0, 3.0) == (18.0, 3.0, 0.0, 3.0)
+
+
+# What Dynamo 1.1.511's dynamo_align printed for each level on the Mac, 2026-12-15
+# (scripts/dynamo_refine_check.py): (triplets, cone range, in-plane range), for cone and
+# in-plane range and step, refine and refine_factor, from old_angles 30 40 50. The rule
+# before 2026-12-15 gives the first level and the default case alike and the rest not.
+DYNAMO_LEVELS = [
+    ((15, 5, 15, 5, 2, 2.0), [(21, 15, 15), (100, 10, 10), (100, 5, 5)]),
+    ((0, 5, 30, 5, 2, 2.0), [(7, 0, 30), (5, 0, 10), (5, 0, 5)]),
+    ((30, 10, 30, 10, 2, 1.5), [(21, 30, 30), (21, 15, 15), (21, 7.5, 7.5)]),
+    ((12, 6, 0, 6, 2, 3.0), [(7, 12, 0), (39, 18, 0), (39, 9, 0)]),
+    ((20, 8, 20, 8, 3, 1.8), [(21, 20, 20), (21, 14.4, 14.4), (21, 7.2, 7.2), (21, 3.6, 3.6)]),
+]
+
+
+@pytest.mark.parametrize("case, printed", DYNAMO_LEVELS)
+def test_every_refinement_level_searches_the_grid_dynamo_printed(case, printed):
+    cr, cs, ir, ins, refine, factor = case
+    levels = []
+    for _ in range(refine + 1):
+        levels.append((len(core.angle_list([30.0, 40.0, 50.0], cr, cs, ir, ins)),
+                       round(cr, 2), round(ir, 2)))
+        cr, cs, ir, ins = core.next_level(cr, cs, ir, ins, factor)
+    assert levels == printed
+
+
+def test_a_closed_cone_keeps_the_axis_at_every_level():
+    # Cone 0 with in-plane open: every level turns the particle about its starting axis
+    # only, as Dynamo keeps a range of 0 closed; before 2026-12-15 the port opened it to
+    # refine_factor steps at the second level.
+    box, truth, tilts = 24, np.array([30.0, 60.0, -45.0]), (-60, 60)
+    phantom = _granular_phantom(box).numpy().astype(float)
+    rotated, _ = core.resample(phantom, truth)
+    wedged = core.apply_filter(rotated, core.wedge(box, tilts))
+    start = truth + np.array([6.0, -5.0, 10.0])
+    settings = core.SearchSettings(cone_aperture=0, cone_sampling=5, inplane_range=30,
+                                   inplane_sampling=5, refine=2, low=8, area_search_modus=1)
+    found = core.refine_particle(wedged, phantom, core.search_mask(box, 18.0), start,
+                                 [0, 0, 0], tilts, settings)
+    # tdrot and tilt place the axis; only narot may move.
+    np.testing.assert_allclose(found.angles[:2], start[:2], atol=1e-9)
+    assert found.angles[2] != pytest.approx(start[2])
+    assert [level["candidate_count"] for level in found.levels][1:] == [5, 5]
+    assert core.grid_reach_deg(settings) == pytest.approx(15 + 5 + 2.5)
+
+
+def _classification_case():
+    """A phantom turned into a particle's frame and cut by its wedge, the pose it was
+    turned by, and a mask well inside the box's sphere."""
+
+    reference = _granular_phantom(16).numpy().astype(float)
+    angles, tilts = np.array([40.0, 70.0, -25.0]), (-55.0, 60.0)
+    turned, _ = core.resample(reference, angles)
+    particle = core.apply_filter(turned, core.wedge(16, tilts))
+    z, y, x = np.indices((16,) * 3) - 8
+    inside = (np.sqrt(x * x + y * y + z * z) < 6).astype(float)
+    return particle, reference, angles, tilts, inside
+
+
+def test_the_classification_cc_is_high_at_the_particles_pose_only():
+    particle, reference, angles, tilts, inside = _classification_case()
+    there = core.classification_cc(particle, reference, angles, (0, 0, 0), tilts, inside)
+    elsewhere = core.classification_cc(particle, reference, angles + [0, 30, 0], (0, 0, 0),
+                                       tilts, inside)
+    assert there > 0.95 and elsewhere < there - 0.05
+
+
+def test_the_classification_cc_is_minus_one_where_nothing_is_correlated():
+    # Dynamo's dynamo_data_CC sets a NaN correlation to -1: here an empty mask.
+    particle, reference, angles, tilts, inside = _classification_case()
+    assert core.classification_cc(particle, reference, angles, (0, 0, 0), tilts,
+                                  np.zeros_like(inside)) == -1.0
+
+
+def test_the_classification_cc_reads_the_particle_inside_the_boxs_sphere_only():
+    # Measured against dynamo_data_CC (scripts/dynamo_classification_cc_check.py): what
+    # lies in the particle's corners does not count, even under a whole-box mask.
+    # At the identity pose the particle's corners stay in the corners.
+    _, reference, _, tilts, _ = _classification_case()
+    particle = core.apply_filter(reference, core.wedge(16, tilts))
+    cornered = particle.copy()
+    cornered[:2, :2, :2] += 5.0
+    whole = np.ones_like(particle)
+    for sphere, same in ((True, True), (False, False)):
+        values = [core.classification_cc(volume, reference, (0, 0, 0), (0, 0, 0), tilts, whole,
+                                         particle_sphere=sphere)
+                  for volume in (particle, cornered)]
+        assert (values[0] == pytest.approx(values[1], abs=1e-12)) is same
+
+
+def test_classification_ccs_are_each_particles_own_in_order_on_any_number_of_workers():
+    particle, reference, angles, tilts, inside = _classification_case()
+    particles = [particle, np.roll(particle, 1, axis=0), particle]
+    poses = np.array([angles, angles, angles + [0, 30, 0]])
+    shifts = np.zeros((3, 3))
+    one = core.classification_ccs(particles, reference, poses, shifts, [tilts] * 3, inside)
+    expected = [core.classification_cc(volume, reference, pose, (0, 0, 0), tilts, inside)
+                for volume, pose in zip(particles, poses, strict=True)]
+    np.testing.assert_array_equal(one, expected)
+    np.testing.assert_array_equal(core.classification_ccs(particles, reference, poses, shifts,
+                                                          [tilts] * 3, inside, workers=2), one)
+
+
+@pytest.mark.parametrize("operator, order", [
+    ("c4", 4), (" C3 ", 3), (6, 6), ("2", 2), ("c1", 1), ("none", 1), ("N", 1)])
+def test_symmetry_operators_are_read_as_dynamo_reads_cn(operator, order):
+    assert core.symmetry_order(operator) == order
+    assert core.symmetry_name(operator) == f"c{order}"
+
+
+@pytest.mark.parametrize("operator, name", [
+    ("h[-60,8]", "h[-60,8]"), ("H 60 5 6", "h[60,5,6]"), ("h60,5", "h[60,5]"),
+    ("h[60,5,,]", "h[60,5]"), ("h[ -22.5 , 2.5 , 9 ]", "h[-22.5,2.5,9]"), ("h[60,5,0]", "h[60,5]"),
+    ("h[0.1,1e-1]", "h[0.1,0.1]")])
+def test_helical_operators_are_read_as_dynamo_reads_them(operator, name):
+    assert core.symmetry_name(operator) == name
+    assert core.symmetry_name(name) == name
+    with pytest.raises(ValueError, match="helical"):
+        core.symmetry_order(operator)
+
+
+@pytest.mark.parametrize("operator, match", [
+    ("d2", "120 deg"), ("D3", "dihedral"), ("i", "icosahedral"), ("cbo", "'cbo'"),
+    ("c0", "'cN'"), (True, "'cN'"), (2.5, "'cN'"), ("h1", "two or three"),
+    ("h[60,5,6,4]", "fourth number"), ("h[60,0]", "above 0"), ("h[60,-2]", "above 0"),
+    ("h[60,5,4.5]", "whole number"), ("h[60,5*2]", "numbers only"), ("h[nan,5]", "numbers only"),
+    ("h", "numbers only")])
+def test_symmetry_operators_the_port_does_not_take_are_refused(operator, match):
+    with pytest.raises(ValueError, match=match):
+        core.symmetry_name(operator)
+
+
+@pytest.mark.parametrize("size, rise, repetitions, copies", [
+    (32, 5, 0, 5), (32, 8, 0, 3), (32, 5, 4, 5), (32, 5, 40, 13), (24, 1.5, 40, 33),
+    (24, 3, 0, 7), (32, 12, 0, 1), (32, 20, 0, 0)])
+def test_helical_copies_are_dynamo_hsym_s_count(size, rise, repetitions, copies):
+    # Default 2 floor((N / rise - 2) / 2) + 1; an even number gets one more; capped at
+    # 2 floor(N / rise) + 1. 33 of 40 on 24 px measured against Dynamo 1.1.511.
+    assert core.helical_copies(size, rise, repetitions) == copies
+
+
+def test_a_helical_map_is_the_mean_of_its_turned_and_moved_copies_inside_the_cylinder():
+    # Quarter turns and whole-voxel rises move the grid onto itself, so each copy is a
+    # turn of the map by dynamo_rot and a roll along z, and inside the cylinder, away
+    # from its ends, every copy counts with weight 1.
+    volume = _symmetry_map(size=24)
+    symmetric = core.symmetrize(volume, "h[90,2,5]")
+    copies = [np.roll(core.dynamo_rot(volume, [0, 0, 90 * i]), 2 * i, axis=0)
+              for i in range(-2, 3)]
+    x, y, z = core._xyz(24).astype(float)
+    core_region = (x * x + y * y < 64) & (np.abs(z) < 6)
+    np.testing.assert_allclose(symmetric[core_region], np.mean(copies, axis=0)[core_region],
+                               atol=1e-12)
+    # Outside the cylinder no copy counts.
+    assert not core.helical_cylinder(24)[0, 0, 0] and symmetric[0, 0, 0] == 0
+    np.testing.assert_array_equal(core.helical_cylinder(24)[:, 12, 12] > 0,
+                                  np.abs(np.arange(24) - 12) <= 10)
+
+
+def test_dynamo_hsym_keeps_a_single_precision_map_single_and_counts_its_copies():
+    volume = _symmetry_map().astype(np.float32)
+    single, copies = core.dynamo_hsym(volume, 30.0, 2.0, 4)
+    assert single.dtype == np.float32 and copies == 5
+    double, _ = core.dynamo_hsym(volume.astype(float), 30.0, 2.0, 4)
+    assert double.dtype == np.float64
+    np.testing.assert_allclose(single, double, atol=1e-6)
+
+
+def test_a_helical_coverage_is_turned_without_the_rise_and_divides_where_it_varies():
+    volume = _symmetry_map(size=24)
+    plain = core.symmetrize(volume, "h[90,2,5]")
+    full = np.ones_like(volume)
+    np.testing.assert_array_equal(core.symmetrize(volume, "h[90,2,5]", fmask=full), plain)
+    z, y, x = np.indices(volume.shape) - 12
+    wedge = (np.abs(z) <= np.abs(x) * np.tan(np.radians(60))).astype(float)
+    filled = core.symmetrize(volume, "h[90,2,5]", fmask=wedge)
+    assert not np.allclose(filled, plain)
+    weights, copies = core.dynamo_hsym(wedge, 90.0, 0.0, 5)
+    assert copies == 5
+    spectrum = np.fft.fftshift(np.fft.fftn(filled))
+    empty = weights < 1 / 10
+    assert empty.any()
+    np.testing.assert_allclose(spectrum[empty], 0, atol=1e-9)
+    with pytest.raises(ValueError, match="Fourier mask"):
+        core.symmetrize(volume, "h[90,2,5]", fmask=np.ones((22,) * 3))
+    with pytest.raises(ValueError, match="no copies"):
+        core.symmetrize(volume, "h[10,20]")
+
+
+@pytest.mark.parametrize("operator", ["c4", "c3", "h[90,2,5]"])
+def test_a_coverage_divides_only_when_dynamo_s_test_says_it_varies(operator):
+    """`coverage_divides` is the test `symmetrize` applies: where it says no, the map
+    comes out as with a full coverage, bit for bit; where it says yes, not."""
+    volume = _symmetry_map(size=24)
+    plain = core.symmetrize(volume, operator)
+    z, y, x = np.indices(volume.shape) - 12
+    # dynamo_average's coverage of a well covered average: 0 only past Nyquist.
+    nyquist = (x ** 2 + y ** 2 + z ** 2 <= 12 ** 2).astype(float)
+    corner = np.ones_like(volume)
+    corner[0, 0, 0] = 0
+    wedge = (np.abs(z) <= np.abs(x) * np.tan(np.radians(60))).astype(float)
+    for coverage in (np.ones_like(volume), nyquist, corner):
+        assert not core.coverage_divides(coverage, operator)
+        np.testing.assert_array_equal(core.symmetrize(volume, operator, fmask=coverage), plain)
+    assert core.coverage_divides(wedge, operator)
+    assert not np.allclose(core.symmetrize(volume, operator, fmask=wedge), plain)
+    assert not core.coverage_divides(wedge, "c1")
+
+
+def _symmetry_map(size=16, seed=4):
+    # A quarter turn about the centre, size / 2, maps the grid onto itself.
+    return np.random.default_rng(seed).normal(size=(size,) * 3)
+
+
+def test_a_cn_map_holds_its_turn_inside_the_sphere_and_is_the_map_over_n_outside():
+    volume = _symmetry_map()
+    symmetric = core.symmetrize(volume, "c4")
+    turned = core.dynamo_rot(symmetric, [90, 0, 0])
+    inside = core._inner_sphere(16, 6)
+    np.testing.assert_allclose(turned[inside], symmetric[inside], atol=1e-6)
+    # The copies are turned with dynamo_rot's sphere: the corners keep the map alone.
+    assert symmetric[0, 0, 0] == pytest.approx(volume[0, 0, 0] / 4)
+    assert not np.allclose(volume[inside], symmetric[inside])
+    np.testing.assert_array_equal(core.symmetrize(volume, "c1"), volume)
+
+
+def test_dynamo_rot_and_csym_keep_a_single_precision_map_single():
+    volume = _symmetry_map().astype(np.float32)
+    assert core.dynamo_rot(volume, [30, 0, 0]).dtype == np.float32
+    assert core.dynamo_csym(volume, 3).dtype == np.float32
+    assert core.dynamo_csym(volume.astype(float), 3).dtype == np.float64
+
+
+def test_a_coverage_divides_the_symmetrized_spectrum_only_where_and_when_it_varies():
+    volume = _symmetry_map()
+    plain = core.symmetrize(volume, "c4")
+    full = np.ones_like(volume)
+    np.testing.assert_array_equal(core.symmetrize(volume, "c4", fmask=full), plain)
+    # A missing wedge about y, centred as Dynamo's fmasks are: the turned copies fill
+    # in part of what one copy misses, and what none of them holds stays empty.
+    z, y, x = np.indices(volume.shape) - 8
+    wedge = (np.abs(z) <= np.abs(x) * np.tan(np.radians(60))).astype(float)
+    filled = core.symmetrize(volume, "c4", fmask=wedge)
+    assert not np.allclose(filled, plain)
+    weights = core.dynamo_csym(wedge, 4)
+    spectrum = np.fft.fftshift(np.fft.fftn(filled))
+    plain_spectrum = np.fft.fftshift(np.fft.fftn(plain))
+    empty = weights < 1 / 8
+    assert empty.any()
+    np.testing.assert_allclose(spectrum[empty], 0, atol=1e-9)
+    whole = weights == 1
+    assert whole.any() and (~whole & ~empty).any()
+    np.testing.assert_allclose(spectrum[whole], plain_spectrum[whole], atol=1e-9)
+    with pytest.raises(ValueError, match="Fourier mask"):
+        core.symmetrize(volume, "c4", fmask=np.ones((14,) * 3))

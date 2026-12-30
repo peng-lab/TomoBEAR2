@@ -27,10 +27,12 @@ CARD = {
 }
 
 
-def _project(root: Path, channels: int = 2, **card_changes: object) -> tuple[Path, list[int]]:
+def _project(root: Path, channels: int = 2, upright: bool = False,
+             **card_changes: object) -> tuple[Path, list[int]]:
     """Two phantoms, 6 particles each at random poses, and a two-channel Dynamo project
     whose channels start from the two phantoms (with `channels` 1, only the first);
-    returns it and each tag's phantom."""
+    returns it and each tag's phantom. `upright`: every particle within a few degrees of
+    the z axis, so their wedges leave the averages a coverage short of full."""
 
     rng = np.random.default_rng(4)
     first = _granular_phantom(BOX).numpy().astype(float)
@@ -41,6 +43,8 @@ def _project(root: Path, channels: int = 2, **card_changes: object) -> tuple[Pat
         kind = 1 + (tag % 2)
         angles = np.array([rng.uniform(0, 360), np.degrees(np.arccos(rng.uniform(-1, 1))),
                            rng.uniform(0, 360)])
+        if upright:
+            angles[1] = abs(rng.normal(0, 4))
         volume, _ = core.resample(first if kind == 1 else second, angles)
         volume = core.apply_filter(volume, core.wedge(BOX, TILTS))
         volume = volume + rng.normal(scale=0.3 * volume.std(), size=volume.shape)
@@ -87,7 +91,9 @@ def test_the_plan_is_the_projects_own(tmp_path: Path) -> None:
     assert len(plan_from_dynamo(project, iterations=1).settings) == 1
 
 
-@pytest.mark.parametrize("change, name", [({"dim": 8}, "dim"), ({"sym": "c4"}, "sym"),
+@pytest.mark.parametrize("change, name", [({"dim": 8}, "dim"), ({"sym": "d2"}, "sym"),
+                                          ({"sym": "c4", "symmetrize_with_fmask": 0},
+                                           "symmetrize_with_fmask"),
                                           ({"area_search": "3 3 2"}, "area_search"),
                                           ({"mra": 0}, "mra 0 with 2 references")])
 def test_what_the_port_does_not_model_is_refused(tmp_path: Path, change, name) -> None:
@@ -244,3 +250,118 @@ def test_a_run_carries_on_into_a_longer_plan_and_not_into_another(tmp_path: Path
     with pytest.raises(ValueError, match=r"finished 2 iteration\(s\) of another plan .*"
                                          r"iteration 1's low\); give the run a new name"):
         run_mra_project(plan_from_dynamo(project), run, log=lambda _: None, resume=True)
+
+
+def test_a_classification_mask_is_read_classifies_by_column_11_and_is_written(
+        tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    settings = project / "settings"
+    # Dynamo's unfold copies the classification mask beside the mask; the alignment
+    # mask again is no classification mask.
+    write_em(settings / "mask_classification.em", read_em(settings / "mask.em"))
+    assert plan_from_dynamo(project).classification_mask is None
+    block = np.zeros((BOX,) * 3, dtype=np.float32)
+    block[8:16, 8:16, 8:16] = 1  # one corner: it moves 5 of the 12 particles
+    write_em(settings / "mask_classification.em", block)
+    plan = plan_from_dynamo(project, iterations=1)
+    np.testing.assert_array_equal(plan.classification_mask, block)
+
+    run = tmp_path / "ours"
+    run_mra_project(plan, run, log=lambda _: None)
+    np.testing.assert_array_equal(read_em(run / "settings" / "mask_classification.em"), block)
+    tables = {channel: read_table(run / "results" / "ite_0001" / "averages"
+                                  / f"refined_table_ref_{channel:03d}_ite_0001.tbl")
+              for channel in (1, 2)}
+    # Column 11 holds the CCs under the block, and the classes are its.
+    assert all(np.abs(table[:, 10]).max() > 0 for table in tables.values())
+    by_block = 1 + (tables[2][:, 10] > tables[1][:, 10]).astype(int)
+    np.testing.assert_array_equal(tables[1][:, 33], by_block)
+    by_search = 1 + (tables[2][:, 9] > tables[1][:, 9]).astype(int)
+    assert (by_search != by_block).any()  # the block decided something
+
+    # Another classification mask is another plan: no carrying on into it.
+    write_em(settings / "mask_classification.em", np.roll(block, 2, axis=0))
+    with pytest.raises(ValueError, match="classification mask"):
+        run_mra_project(plan_from_dynamo(project), run, log=lambda _: None, resume=True)
+
+
+def test_a_projects_symmetry_is_read_per_iteration(tmp_path: Path) -> None:
+    assert plan_from_dynamo(_project(tmp_path / "c1")[0]).symmetry is None
+    project, _ = _project(tmp_path / "c4", sym="C4")
+    card = project / "cards" / "ite_0002" / "card_ite_ite_0002.card"
+    card.write_text(card.read_text().replace("sym=C4;", "sym=c2;"))
+    plan = plan_from_dynamo(project)
+    assert plan.symmetry == ["c4", "c2"] and plan.symmetry_at(2) == "c2"
+    # Dynamo's setup writes each seed's starting coverage full; dynamo_mra_setup.m writes
+    # a subset or blob seed's own, 0 past Nyquist. The port starts from a full one, which
+    # is Dynamo's computation as long as Dynamo divides nothing by it (coverage_divides).
+    full = np.ones((BOX,) * 3, dtype=np.float32)
+    write_em(project / "settings" / "fmask_initial_ref_001.em", full)
+    assert plan_from_dynamo(project).symmetry == ["c4", "c2"]
+    z, y, x = np.indices(full.shape) - BOX // 2
+    nyquist = (x ** 2 + y ** 2 + z ** 2 <= (BOX // 2) ** 2).astype(np.float32)
+    write_em(project / "settings" / "fmask_initial_ref_002.em", nyquist)
+    assert plan_from_dynamo(project).symmetry == ["c4", "c2"]
+    wedge = (np.abs(z) <= np.abs(x) * np.tan(np.radians(60))).astype(np.float32)
+    write_em(project / "settings" / "fmask_initial_ref_002.em", wedge)
+    with pytest.raises(ValueError, match=r"fmask_initial_ref_002.em, the seed's starting "
+                       r"coverage, turned by c4, varies inside the sphere"):
+        plan_from_dynamo(project)
+    # Symmetric from iteration 2 only, the starting coverage is never used.
+    card = project / "cards" / "ite_0001" / "card_ite_ite_0001.card"
+    card.write_text(card.read_text().replace("sym=C4;", "sym=c1;"))
+    assert plan_from_dynamo(project).symmetry == ["c1", "c2"]
+    assert plan_from_dynamo(_project(tmp_path / "c1 partial")[0]).symmetry is None
+
+
+def test_a_symmetric_run_carries_on_from_the_coverage_it_wrote(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path, upright=True, sym="c4")
+    plan = plan_from_dynamo(project)
+    whole = tmp_path / "whole"
+    run_mra_project(plan, whole, log=lambda _: None)
+    assert "sym=c4;" in (whole / "cards" / "ite_0002" / "card_ite_ite_0002.card").read_text()
+    # One coverage per surviving class (the phantoms are not C4: one class takes all).
+    written = sorted((whole / "results" / "ite_0001" / "averages").glob("fmask_average_*"))
+    survivors = (whole / "results" / "ite_0002"
+                 / "currently_surviving_references_ite_0002.txt").read_text().split()
+    assert [path.name for path in written] == [f"fmask_average_ref_{int(k):03d}_ite_0001.em"
+                                               for k in survivors]
+    for path in written:
+        # The coverage iteration 2 symmetrizes with divides something: turned, it varies.
+        turned = core.dynamo_csym(read_em(path).astype(float), 4)
+        assert turned[core._inner_sphere(BOX, BOX // 2 - 2)].std(ddof=1) > 1e-5
+
+    def stopping(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 2:  # in iteration 2, after both of iteration 1's searches
+            raise KeyboardInterrupt
+        return core.search_particles(*args, **kwargs)
+
+    calls: list[int] = []
+    stopped = tmp_path / "stopped"
+    with pytest.raises(KeyboardInterrupt):
+        run_mra_project(plan, stopped, search=stopping, log=lambda _: None)
+    run_mra_project(plan, stopped, log=lambda _: None, resume=True)
+    assert _files(stopped) == _files(whole)
+
+    # A full coverage in place of the written one is another iteration 2.
+    calls.clear()
+    other = tmp_path / "other"
+    with pytest.raises(KeyboardInterrupt):
+        run_mra_project(plan, other, search=stopping, log=lambda _: None)
+    for path in written:
+        write_em(other / path.relative_to(whole), np.ones((BOX,) * 3, dtype=np.float32))
+    run_mra_project(plan, other, log=lambda _: None, resume=True)
+    name = f"average_ref_{int(survivors[0]):03d}_ite_0002.em"
+    assert not np.allclose(read_em(other / "results" / "ite_0002" / "averages" / name),
+                           read_em(whole / "results" / "ite_0002" / "averages" / name))
+
+    # Without it, iteration 2 is refused rather than symmetrized as if it were full.
+    calls.clear()
+    missing = tmp_path / "missing"
+    with pytest.raises(KeyboardInterrupt):
+        run_mra_project(plan, missing, search=stopping, log=lambda _: None)
+    (missing / written[-1].relative_to(whole)).unlink()
+    with pytest.raises(ValueError, match=rf"left no Fourier coverage for channel\(s\) "
+                                         rf"\[{int(survivors[-1])}\]"):
+        run_mra_project(plan, missing, log=lambda _: None, resume=True)

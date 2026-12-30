@@ -90,3 +90,40 @@ def test_three_ccs_tell_a_tie_from_a_fault(monkeypatch: pytest.MonkeyPatch) -> N
     assert kind(0.48, 0.50, 0.50) == "missed peak"
     assert kind(0.91, 1.00, 0.80) == "spline at 1"
     assert kind(1.00, 0.91, 0.91) == "spline at 1"
+    # Dynamo's CC not reproduced at its orientation, its z shift a whole number in its
+    # table: its single-precision spline on a flat peak (gag_c6 tag 135: z -2, 15/28).
+    assert kind(0.49001, 0.53571, 0.47194, their_z=-2.0) == "spline at a whole z shift"
+    assert kind(0.50, 0.52, 0.48, their_z=0.0) == "spline at a whole z shift"
+    assert kind(0.50, 0.52, 0.48, their_z=-2.0001) == "not reproduced"
+    assert kind(0.50, 0.52, 0.48, their_z=-1.5) == "not reproduced"
+    # A whole z excuses nothing else: the port's own missed peak stays its fault.
+    assert kind(0.48, 0.52, 0.50, their_z=-2.0) == "missed peak"
+    assert kind(0.52, 0.50, 0.50, their_z=-1.0) == "Dynamo short"
+    assert kind(0.50000, 0.50003, 0.49998, their_z=-1.0) == "tie"
+
+
+@pytest.mark.parametrize(("z_shift", "passes"), [(0.0, True), (0.37, False)],
+                         ids=["whole", "fractional"])
+def test_dynamo_s_spline_at_a_whole_z_shift_is_explained_and_nothing_else(
+        tmp_path: Path, z_shift: float, passes: bool) -> None:
+    # One particle of class 1 as Dynamo's spline leaves it: turned 3 deg, a CC 0.01
+    # above what its pose scores (0.98 here, so under 1), and its z shift a whole number
+    # (or, the control, not).
+    computed = _computed(tmp_path)
+    path = computed / "results" / "ite_0001" / "averages" / "refined_table_ref_001_ite_0001.tbl"
+    rows = read_table(path)
+    index = int(np.flatnonzero(rows[:, 33] == 1)[0])
+    rows[index, 6] += 3
+    rows[index, 9] += 0.01
+    rows[index, 5] = np.round(rows[index, 5]) + z_shift
+    path.write_text("\n".join(" ".join(f"{value:.12g}" for value in row) for row in rows) + "\n")
+    result = _run(str(computed), "--particles", "0", "--workers", "1", "--iterations", "1",
+                  "--skip-averages")
+    assert "1 of 24 searches end more than 0.1 deg or 0.1 px from Dynamo's pose" in result.stdout
+    if passes:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 spline at a whole z shift" in result.stdout
+        assert result.stdout.rstrip().splitlines()[-1].startswith("PASS: computed, iterations 1")
+    else:
+        assert result.returncode == 1
+        assert "1 do not reproduce Dynamo's CC at its pose" in result.stdout

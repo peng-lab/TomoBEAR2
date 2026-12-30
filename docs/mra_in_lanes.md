@@ -46,29 +46,39 @@ is refused, like any key nothing reads.
 | `schedule` | `"coarse_to_fine"` | or `"fixed"` |
 | `rounds` | 5 (1 for `fixed`) | how many rounds; `coarse_to_fine` steps from the first low-pass to the last in this many (at least 2); `fixed` has one band, so one round |
 | `iterations` | 1 per round (5 for `fixed`) | each round's iterations, one number or one per round; each iteration averages its classes once |
-| `refine_levels` | 2 | how often each iteration refines its angular grid around a particle's best angle, halving the step: 2 is three passes over the angles, all against that iteration's one reference; 0 to 4, one number or one per round. A global round from `global_step_deg` refines at least as often as it takes to reach its own step |
+| `refine_levels` | 2 | how often each iteration refines its angular grid around a particle's best angle, halving the step: 2 is three passes over the angles, all against that iteration's one reference; 0 or more, one number or one per round. A global round from `global_step_deg` refines at least as often as it takes to reach its own step |
 | `early_stop` | `"off"` | or `"fsc"`: a round ends early when its classes stop gaining, by the even/odd FSC of each class (below); off, every iteration of every round is computed |
 | `stop_patience` | 1 | with `early_stop = "fsc"`: how many iterations in a row without a gain end a round; RELION's auto-refine waits one |
 | `first_lowpass_nyquist`, `last_lowpass_nyquist` | 2.0 and 1.1 | the first and last round's low-pass, in multiples of the particles' Nyquist (2 × their pixel) |
 | `first_lowpass_angstrom`, `last_lowpass_angstrom` | none | the same in Å, instead of the multiples |
+| `lowpass_angstrom` | none | every round's low-pass in Å, one number or one per round, in any order, in place of first to last (and of `fixed`'s 16 Fourier px); each round's atan step follows its own. Dynamo's `low`. Not with the first and last keys or `lowpass_steps` |
+| `lowpass_nyquist` | none | the same in multiples of the particles' Nyquist; not with `lowpass_angstrom` |
+| `highpass_px` | 2 | each round's high-pass in Fourier px of the particles' box, one number or one per round. Dynamo's `high` |
 | `lowpass_steps` | `"angstrom"` | rounds in equal steps of resolution, or `"fourier"` |
 | `diameter_angstrom` | `[pick] particle_diameter_angstrom` | the particle where it is widest: each round's angular step and the mask |
 | `global_rounds` | 2 (none for `fixed`) | the first rounds, which search every orientation |
 | `global_step_deg` | none | a coarser grid for the global rounds, refined down to their step |
-| `angular_step_deg` | atan(resolution / diameter) | each round's angular step in degrees, one number or one per round: a global round searches every orientation on it, a cone is `cone_steps` of it wide, and each refines `refine_levels` times from it, no more; not with `global_step_deg` or `fixed` (not Dynamo's) |
+| `angular_step_deg` | atan(resolution / diameter); 5 for `fixed` | each round's angular step in degrees, one number or one per round: a global round searches every orientation on it, a cone is `cone_steps` of it wide, and each refines `refine_levels` times from it, no more; not with `global_step_deg` (not Dynamo's) |
 | `global_full_box` | false | search the global rounds at the full box |
-| `cone_steps` | 3 | each cone's width in angular steps; one number, or one per round (of `rounds`) |
+| `cone_steps` | 3 | each cone's width in angular steps; one number, or one per round (of `rounds`). 0 searches no cone: each particle keeps its axis, and with the in-plane range left at the cone's, its orientation |
+| `inplane_range_deg` | the cone's width; 360 in a global round | how far each round turns a particle about its axis, in degrees, one number or one per round. Dynamo's `inplane_range` |
+| `inplane_step_deg` | the round's angular step | the in-plane step in degrees, one number or one per round. Dynamo's `inplane_sampling` |
+| `refine_factor` | 2 | each refinement level searches this many steps of the level before around the best angle, one number or one per round; the step halves at every level whatever it is. Dynamo's `refine_factor` |
+| `search_box_px` | the particles' box; a global round's smaller one | the box each round searches at, in px, even, one number or one per round: smaller than the particles' box downsamples, and a box that divides it is refused (Dynamo bins then, which is not ported) unless `antialias`. Dynamo's `dim`. Not with `global_full_box` |
 | `antialias` | false | low-pass every map to a global round's smaller box before shrinking it (not Dynamo's) |
-| `shift_limit_px` | 3 | how far a particle may move from its box centre, in px of its box |
+| `shift_limit_px` | 3 | how far a particle may move from its shift centre, in px of its box, one number or one per round. Dynamo's `area_search` |
+| `shift_centre` | `"box"` | where the shift limit is measured from, one or one per round: `"box"`, the box centre (Dynamo's `area_search_modus` 1), or `"previous"`, the shift the iteration starts from (modus 2), so a particle can move further over the iterations |
 | `mask_radius_px`, `mask_edge_px` | the particle's radius + 3 px, 2 px | the sphere that aligns, classifies and averages |
 | `mask_file` | none | a mask of any shape in the particles' box, instead of the sphere |
+| `classification_mask_file` | the mask | a second mask in the particles' box: after each search, every particle's CC with every channel is computed again under it, and its class chosen by that CC; searches and averages keep the mask. Dynamo's `mask_classification` (table column 11). Not with `seeds = ["map"]` |
+| `symmetry` | none | `"cN"`, like `"c4"`, or helical `"h[dphi,rise]"` / `"h[dphi,rise,repetitions]"` (deg and px of the particles' box per copy; needs `global_full_box = true` when there are global rounds), one or one per round: each channel's reference symmetrized about the box's z axis, through its centre, before it is searched with, with its average's Fourier coverage; the classification CCs' reference too, without it; the class averages are not. Dynamo's `sym`; its `dN` is refused (below) |
 | `decoy_label` | none | the label of decoy stacks of the same series, classified after the particles |
 | `from_run` | none | an earlier run of the project, whose classes are run again (below) |
 | `from_classes` | none | its classes, by number, as its report shows them |
 | `from_iteration` | its last | the iteration whose classes they are; it must have finished |
 | `start_poses` | `"run"` | the poses that iteration gave the particles, or `"picked"`: their picks' |
 | `symmetry_expansion` | none | read every particle N times, turned by k × 360° / N about the reference's N-fold z axis ([symmetry_expansion.md](symmetry_expansion.md)); needs `global_rounds = 0` (not Dynamo's) |
-| `symmetry_axis_offset_px` | through the box centre | `[ox, oy]`: the axis through the box centre + (ox, oy, 0) px, as `scripts/rotational_symmetry.py` reports it |
+| `symmetry_axis_offset_px` | through the box centre | `[ox, oy]`: the axis through the box centre + (ox, oy, 0) px, as `scripts/rotational_symmetry.py` reports it. With `symmetry_expansion` the copies turn about it; with `symmetry` every particle is moved so that it lands on the box's z axis, which Dynamo's operators turn about (`dynamo_mra_setup.m`'s `axis_offset`, below). Not with both |
 
 `rounds`, `iterations` and `refine_levels` (2026-12-07) are not dynamo_mra_setup.m's,
 which fixed them. Left out they are None in the lane's request, so a run asked for
@@ -90,6 +100,171 @@ steps refined to 9°, then cones of 16° and 14° in 8° and 7° steps refined t
 the round's atan step (8.4° for RyR1 at 50 Å). Like `global_step_deg` it is one of the
 setup's variables, and only when given, so the runs asked for before it keep their
 fingerprints.
+
+The keys of 2026-12-15 (`lowpass_angstrom` or `lowpass_nyquist`, `highpass_px`,
+`inplane_range_deg`, `inplane_step_deg`, `refine_factor`, `search_box_px`,
+`shift_centre`, and `shift_limit_px` round by round) are what Dynamo sets in every
+round and dynamo_mra_setup.m fixed. Left out, each is the value the runs before it
+used, None in the lane's request, so they compare as they did and keep their
+fingerprints. The low-pass list is one of the setup's variables when given, in Å as
+`lowpass_angstrom`, and then `first_lowpass_angstrom`, `last_lowpass_angstrom` and
+`lowpass_steps` are empty; the rest change only the search, so each iteration's record
+holds them and plan.json's `setup.derived.rounds` names them in a round when they are
+not the rule's. By hand they are `mra_port_run.py --lowpass`, `--highpass`,
+`--inplane-range`, `--inplane-step`, `--refine-factor`, `--search-box`,
+`--shift-centre` and `--shift-limit` ("3 3 2 2 2"), or `LOWPASS`, `HIGHPASS`,
+`INPLANE_RANGE`, `INPLANE_STEP`, `REFINE_FACTOR`, `SEARCH_BOX`, `SHIFT_CENTRE` and
+`SHIFT_LIMIT` for the sbatch; a Dynamo project refuses them, its search being
+Dynamo's own. `refine_levels` has no upper limit any more (4 was the port's first
+draft's, not Dynamo's) and `cone_steps` may be 0.
+
+A refinement level searches as Dynamo's `dynamo__multigrid_convention.m` does (the
+same in 1.1.511 and 1.1.591): the step halves, the range becomes `refine_factor` of
+the level before's steps, and a range of 0 stays 0. Until 2026-12-15 the port divided
+the step by `refine_factor` and opened a range of 0, which is the same only at the
+default factor 2 with both ranges open, as every run before had them. Measured the same
+day with the installed Dynamo 1.1.511 (`scripts/dynamo_refine_check.py`): its
+`dynamo_align` printed, level by level, the triplets and ranges the new rule gives in
+five cases (the default; a closed cone; factor 1.5; a closed in-plane range at factor 3;
+Dynamo's own default factor 1.8 over three levels), four of them unlike the old rule's,
+and a closed cone gave the particle back its starting axis. The project's
+`pipeline_align_one_particle.m` refines through the same function in the source; it was
+not run.
+
+`classification_mask_file` (2026-12-16) is Dynamo's classification mask. When a
+project's `mask_classification` is not its alignment mask voxel for voxel, Dynamo's
+MRA plugin (`dynamo_plugin_post_multireference_tutorial.m`) calls
+`dpkproject.recomputeCC` after the searches: each particle, at the pose a channel found
+for it, is correlated again with that channel's starting reference under the
+classification mask (`dynamo_data_CC`: the particle turned back into the reference's
+frame, the reference filtered by the particle's turned wedge, Pearson's correlation
+over the mask's nonzero voxels), table column 11, and the classes are chosen by it.
+The searches, the poses and the averages keep the alignment mask. The port computes
+the same (`dynamo_search.classification_cc`), writes it as column 11 of a Dynamo-layout
+run and as `classification_cc` in an iteration's particles.parquet, and records the
+mask as the setup's input and its `classification_mask.mrc`; left out, nothing changes.
+By hand it is `mra_port_run.py --classification-mask` or `CLASSIFICATION_MASK`;
+`dynamo_mra_setup.m` takes `classification_mask_file` too, and a Dynamo project
+classifies under its own `settings/mask_classification.em`. Measured with the
+installed Dynamo 1.1.511 on the Mac: `scripts/dynamo_classification_cc_check.py` set
+the CC beside `dynamo_data_CC`'s on 8 particles under 3 masks (largest difference
+4e-10, the particle read only inside the box's sphere, as Dynamo reads it), and
+`scripts/dynamo_classification_mask_check.py` had Dynamo compute a phantom project of
+two classes, 80 particles and 2 iterations with a block for a classification mask,
+which `scripts/port_acceptance.py` replayed: the same classes as Dynamo's for all 80
+in both iterations, where the block had moved 18 and 10 particles from the classes
+the search's CC gave. One difference remains: `recomputeCC` reads the refined table
+back from its file, whose poses are rounded to 5 significant digits, so Dynamo's
+column 11 is computed at poses up to 0.005 deg off the ones its search found. At
+those rounded poses the port's CC is column 11 to its own 5 digits (5e-6); at the
+exact poses it differed by up to 1.6e-4. The port does not round, as it does not
+round the poses between iterations either.
+
+`symmetry` (2026-12-16) is Dynamo's `sym`, which a project applies round by round in
+two places. The iteration setup (`+dpkproject/preprocessReferences.m`) puts each
+starting reference through `dim`, then `dynamo_sym`, then the band and the
+normalization, and symmetrizes it with the Fourier coverage of the average it is
+(`symmetrize_with_fmask`, on by default; a project's seeds start with a full one,
+which divides nothing); `recomputeCC` symmetrizes the classification CCs' reference
+without it. The MRA plugin's class averages are not symmetrized. The port does the
+same (`dynamo_search.symmetrize`): a Cn map is the map plus its copies turned by
+k × 360° / N about z through the box centre, over N, each copy turned as `dynamo_rot`
+turns it, 0 outside the box's sphere, so out there the map over N; when the coverage,
+turned and averaged the same way, varies inside the sphere of radius N/2 − 2, the
+spectrum is divided by it where it reaches 1 / (2N) and zeroed elsewhere. A plan that
+symmetrizes keeps every class's coverage beside its average (`fmask_<channel>.mrc`,
+kind `fourier_mask`; `fmask_average_ref_K_ite_N.em` in Dynamo's layout), and an
+iteration's record holds its `symmetry` and `fourier_masks`; a plan without symmetry
+records neither, so the runs before it keep their fingerprints. By hand it is
+`mra_port_run.py --symmetry "c1 c1 c4 c4 c4"` or `SYMMETRY`; a Dynamo project
+symmetrizes as its cards say.
+
+Dynamo's `dN` is refused, here and by `dynamo_mra_setup.m`: `dynamo_dsym` averages the
+map with itself turned by [0, 90, 90], a 120° turn about a body diagonal and not a
+2-fold, before the Cn. Measured with Dynamo 1.1.511: its `d2` and `d3` maps keep the
+z axis's C2 and C3 (correlation 1.000 and 0.995 inside the sphere) and have no 2-fold
+perpendicular to it (at best 0.28 and 0.34 over every azimuth, where a D2 average
+gives 1.000). Not ported either: icosahedral operators, `cbo` and multisymmetry files.
+
+Dynamo turns every operator about the z axis through voxel N/2 (zero-based). The
+particles of a registry or an export start at their picks with the template's centre
+on (N − 1)/2 (`native_to_dynamo` keeps their pull map), half a voxel off along each
+axis, and an axis through the template's centre comes out there too: RyR1's C4 axis
+sat at the centre + (−0.45, −0.45) px (`scripts/rotational_symmetry.py --order 4`,
+2026-10-20). Symmetrized about the box's axis, its four copies would lie up to 1.3 px
+apart. `dynamo_mra_setup.m`'s `axis_offset` moved the particles onto it, and since
+2026-12-17 the port's setup does the same (`mra_setup.onto_axis`, `[mra]
+symmetry_axis_offset_px` with `symmetry`, `--axis-offset`, `AXIS_OFFSET`): each
+particle's shift grows by the offset turned into its frame, s + Mᵀo, before the seeds
+and the starting table are made, so their average is the map moved by −o. The offset
+is measured on the average at the poses the run starts from, its picks' or an earlier
+run's. It is a setup variable (`axis_offset_px`), recorded only when given and not 0.
+Checked on 2026-12-17 with Dynamo 1.1.511 on the Mac: `dynamo_mra_setup.m` set up two
+projects on a phantom export of 600 particles of 24 px, two subset seeds with
+`axis_offset = [-0.45 -0.45]` and a subset and a blob seed with `[0.6 -0.3 0.8]`, and
+`scripts/compare_mra_setup.py` found the port's starting tables the same in all 600
+rows and its seeds the same bit for bit. Without the offset, or with it negated, all
+600 rows differed and the seeds correlated 0.81 to 0.99 with Dynamo's.
+
+A symmetrized project of `dynamo_mra_setup.m` with subset or blob seeds is read since
+2026-12-17 (`plan_from_dynamo`): the script gives such a seed the coverage of its own
+average, 0 past Nyquist, where Dynamo's own setup writes a full one and the port starts
+from a full one. Iteration 1 symmetrizes the seed with it, and `dynamo_sym` divides by a
+coverage only when, turned, it varies inside the sphere of radius N/2 − 2
+(`coverage_divides`, the test `symmetrize` applies); 0 past Nyquist is outside it. A
+starting coverage Dynamo would divide by is still refused. On the projects above, set
+up again in c4 and c3 (the same tables and seeds, file for file), Dynamo's
+`dynamo_sym` gave each seed the same map with its coverage and without, bit for bit,
+and the port's, from a full coverage, was within 5e-8 of the largest value; and
+`compare_mra_setup.py` read both projects and found them the port's plans, the
+symmetry of each of their five iterations included.
+
+Helical symmetry (2026-12-17) is Dynamo's `h[dphi,rise]` or `h[dphi,rise,repetitions]`
+(`dynamo_hsym`, read as `dynamo_zaux_parse_sym` reads it: brackets or not, commas or
+spaces). Copy i, i from −k to k, is the map turned by i × dphi about z and moved by
+i × rise px along it, as `dynamo_shift_rot` makes it, times `dynamo_hsym`'s cylinder
+(radius N/2 − 1, half height N/2 − 2) moved the same way; where that falls below 0.99
+the copy counts for nothing, and each voxel is the mean of the copies that count
+there, 0 outside the cylinder. Dynamo's default repetitions are 2 floor((N / rise −
+2) / 2) + 1; it caps them at 2 floor(N / rise), and averages 2 floor(repetitions / 2)
++ 1 copies, so an even number gets one more. The coverage goes through the same with
+a rise of 0 and the same repetitions, uncapped, and the spectrum is divided where it
+reaches 1 / (2 copies). Dynamo takes the rise in px of the box it symmetrizes: the
+search box of the round for the search, the particles' box for the classification
+CCs, so at a smaller search box one rise is two. The port replays that in a Dynamo
+project, and refuses it in a plan of its own: a helical round is searched at the
+particles' box (`global_full_box = true` in a lane with global rounds). A fourth
+number, which Dynamo reads as a C order for the helix and then drops (`dynamo_sym`
+sets it to 1, `dynamo_hsym` never reads its own), is refused, as are a rise of 0 or
+less and repetitions that are not whole.
+
+Measured with the installed Dynamo 1.1.511 on the Mac. `scripts/dynamo_symmetry_check.py`
+set the port's maps beside Dynamo's: `dynamo_rot` bit for bit; c2 to c7 to 6e-8 of
+the map; with wedge and cone coverages to 9.4e-8, where the coverage had changed
+Dynamo's map by 0.25 to 0.55 of its largest value, so the division had to be right. In
+`scripts/dynamo_symmetry_project_check.py` Dynamo computed two phantom projects of 80
+nearly upright particles, whose coverages vary when turned (std 0.13 to 0.18 inside
+the sphere): two channels with a classification mask, c3 at the full box and then c2
+at a dim of 16 of 24, and one channel without MRA in c4 for two iterations.
+`scripts/port_acceptance.py` replayed every iteration of both: the references
+prepared to 4e-7 of their std, the searches to 0.008° and the CCs to 5e-6, the same
+classes for all 80, and every class's coverage voxel for voxel. On the way it found
+that a project without MRA writes the coverage of its average at a merged weight of
+1 / (N + 1) for N particles (`dynamo_average`), not at the 0.1 it compensates at,
+which the port had (376 and 408 voxels apart); fixed the same day. The helical
+operators were set beside Dynamo's the same way on 2026-12-17: six of them in
+`dynamo_symmetry_check.py` (Dynamo's default repetitions, a rise of 2.5 px, an even
+number of repetitions, 40 asked on 24 px of which `dynamo_hsym` took 33, no turn,
+numbers by spaces) to 8e-8 of the map, three with the three coverages, which changed
+Dynamo's map by 0.18 to 0.75 of its largest value; the copies counted as Dynamo
+counted them, its cylinder voxel for voxel, and a fourth number left Dynamo's map
+unchanged bit for bit. In `dynamo_symmetry_project_check.py` two more projects of the
+same particles: two channels with the classification mask, `h[-40,3,3]` at the full
+box and then `h[25,2.5]` at a dim of 16 of 24 (five copies for the search, seven for
+the classification CCs), and one channel without MRA in `h[-40,3,3]` for two
+iterations, coverages varying by std 0.16 to 0.18. Replayed: references to 3.5e-7 of
+their std, searches to 0.010°, the same classes for all 80 in both iterations, every
+coverage voxel for voxel. Nothing of it has run on a cluster.
 
 **Early stop** (2026-12-08, `early_stop = "fsc"`, off by default) ends a round
 when its classes stop gaining, so its remaining iterations are not computed and the

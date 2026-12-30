@@ -330,9 +330,12 @@ LANE_KEYS: dict[str, frozenset[str]] = {
         "diameter_angstrom", "global_rounds", "global_step_deg", "angular_step_deg",
         "global_full_box",
         "cone_steps", "antialias", "shift_limit_px",
-        "mask_radius_px", "mask_edge_px", "mask_file", "decoy_label", "subset_particles",
+        "mask_radius_px", "mask_edge_px", "mask_file", "classification_mask_file",
+        "decoy_label", "subset_particles",
         "from_run", "from_classes", "from_iteration", "start_poses",
         "symmetry_expansion", "symmetry_axis_offset_px", "early_stop", "stop_patience",
+        "lowpass_angstrom", "lowpass_nyquist", "highpass_px", "inplane_range_deg",
+        "inplane_step_deg", "refine_factor", "search_box_px", "shift_centre", "symmetry",
     }),
     "executables": frozenset({"motioncor3", "ctffind", "aretomo", "miss_alignment",
                               "pytom_create_template",
@@ -366,6 +369,19 @@ def _belongs_in(key: str) -> str:
     return f": it belongs in {' or '.join(homes)}" if homes else ""
 
 
+def _key_hint(section: str, key: str) -> str:
+    """What a key `section` does not read was likely meant to be: a key of another
+    section, unless this one has a key a character or two from it, such as [pick]
+    low_pass_angstrom beside [mra] lowpass_angstrom (2026-12-15). That one comes
+    first: moving the key would change another step instead."""
+
+    elsewhere = _belongs_in(key)
+    near = difflib.get_close_matches(key, sorted(LANE_KEYS[section]), n=1, cutoff=0.9)
+    if elsewhere and near:
+        return f": did you mean {near[0]}? ({key} itself{elsewhere[len(': it'):]})"
+    return elsewhere or _did_you_mean(key, LANE_KEYS[section])
+
+
 def unknown_keys(cfg: dict[str, Any]) -> list[str]:
     """Every section and key nothing reads, each with what it was likely meant to
     be. Empty when every key in the config reaches a step."""
@@ -385,10 +401,7 @@ def unknown_keys(cfg: dict[str, Any]) -> list[str]:
             if (section, key) in RENAMED:
                 found.append(f"[{section}] {key} {RENAMED[section, key]}")
             elif key not in LANE_KEYS[section]:
-                found.append(
-                    f"[{section}] {key}"
-                    + (_belongs_in(key) or _did_you_mean(key, LANE_KEYS[section]))
-                )
+                found.append(f"[{section}] {key}{_key_hint(section, key)}")
             elif (section, key) == ("run", "stage") and isinstance(value, list):
                 for stage in value:
                     if not isinstance(stage, dict):

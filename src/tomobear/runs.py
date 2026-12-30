@@ -159,7 +159,13 @@ def bytes_fingerprint(path: Path) -> str:
 
 def code_record() -> dict[str, str]:
     """The package's version and its source's commit, with `dirty` when the source has
-    uncommitted changes: recorded with every run, never fingerprinted."""
+    uncommitted changes: recorded with every run, never fingerprinted.
+
+    Read as well as git can in 10 s, and never the end of a run: a commit git does not
+    give in time is left out, and a status it does not give in time is `dirty` =
+    "unknown". On Munich's Lustre (2026-12-19) `git status` over the 900 tracked files
+    took more than 10 s on a GPU node at a job's start, which ended a port run before
+    it computed anything, and 0.015 s on the submit node minutes later."""
 
     try:
         package = version("tomobear")
@@ -167,16 +173,25 @@ def code_record() -> dict[str, str]:
         package = "unknown"
     record = {"package": package}
     source = Path(__file__).resolve().parent
-    commit = subprocess.run(["git", "-C", str(source), "rev-parse", "--short", "HEAD"],
-                            capture_output=True, text=True, timeout=10, check=False)
-    if commit.returncode == 0 and commit.stdout.strip():
+    commit = _git(source, "rev-parse", "--short", "HEAD")
+    if commit is not None and commit.returncode == 0 and commit.stdout.strip():
         record["commit"] = commit.stdout.strip()
-        status = subprocess.run(["git", "-C", str(source), "status", "--porcelain",
-                                 "--untracked-files=no"],
-                                capture_output=True, text=True, timeout=10, check=False)
-        if status.returncode == 0 and status.stdout.strip():
+        status = _git(source, "status", "--porcelain", "--untracked-files=no")
+        if status is None:
+            record["dirty"] = "unknown"
+        elif status.returncode == 0 and status.stdout.strip():
             record["dirty"] = "true"
     return record
+
+
+def _git(source: Path, *arguments: str) -> subprocess.CompletedProcess[str] | None:
+    """git's answer in `source`, or None when it gave none in 10 s or could not start."""
+
+    try:
+        return subprocess.run(["git", "-C", str(source), *arguments],
+                              capture_output=True, text=True, timeout=10, check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
 
 
 def _now() -> str:

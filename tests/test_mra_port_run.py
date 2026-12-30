@@ -10,10 +10,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 from test_dynamo_mra_project import _project
-from test_mra_setup import _export
+from test_mra_setup import _export, _write_mrc
 
 from tomobear.dynamo_mra_project import plan_from_dynamo, run_mra_project
+from tomobear.particle_tables import read_particle_table
 from tomobear.runs import completed
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,6 +142,44 @@ def test_angular_steps_are_asked_for_by_flag(tmp_path: Path) -> None:
     assert both.returncode == 1 and "leave out global_step" in both.stderr
 
 
+def test_dynamos_round_settings_are_asked_for_by_flag(tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    base = ("--export", str(export), "--name", "mra_d", "--seeds", "noise noise",
+            "--mask-radius", "5", "--schedule", "coarse_to_fine", "--rounds", "2")
+    result = _run(*base, "--lowpass", "50 30", "--highpass", "1", "--inplane-range", "30 20",
+                  "--inplane-step", "3", "--refine-factor", "1.5", "--search-box", "12 16",
+                  "--shift-limit", "3 2", "--shift-centre", "previous", "--iterations", "1",
+                  "--device", "numpy")
+    assert result.returncode == 0, result.stderr
+    asked = json.loads((export / "mra_d" / "plan.json").read_text())
+    assert asked["setup"]["variables"]["lowpass_angstrom"] == [50.0, 30.0]
+    assert asked["setup"]["variables"]["first_lowpass_angstrom"] is None
+    search = asked["iterations"][0]["search"]
+    assert (search["low"], search["high"], search["inplane_range"], search["inplane_sampling"],
+            search["refine_factor"], search["dim"], search["shift_limit"],
+            search["area_search_modus"]) == (3.0, 1.0, 30.0, 3.0, 1.5, 12, 3.0, 2)
+    second = asked["setup"]["derived"]["rounds"][1]
+    assert (second["low_px"], second["inplane_range_deg"], second["dim_px"]) == (5, 20.0, 16)
+    assert "particles at 12 px of 16; in-plane 30.0 deg in 3.0 deg steps" in result.stdout
+    # Refused before anything is read: what --lowpass replaces, and a box beside the
+    # global rounds' full one.
+    both = _run(*base, "--lowpass", "50 30", "--first-lowpass", "60", "--device", "numpy")
+    assert both.returncode == 2 and "leave out --first-lowpass" in both.stderr
+    boxes = _run(*base, "--search-box", "12", "--global-full-box", "--device", "numpy")
+    assert boxes.returncode == 2 and "leave out --global-full-box" in boxes.stderr
+    # Refused by the setup.
+    wrong = _run(*base, "--highpass", "low", "--device", "numpy")
+    assert wrong.returncode == 1 and "REFUSED: --highpass takes Fourier px" in wrong.stderr
+    centre = _run(*base, "--shift-centre", "middle", "--device", "numpy")
+    assert centre.returncode == 1 and "shift_centre is 'box'" in centre.stderr
+    # A Dynamo project searches as Dynamo set it up; a lane's [mra] gives them.
+    project = _run(str(export / "mra_t"), "--refine-factor", "1.5", "--device", "numpy")
+    assert project.returncode == 2 and "--refine-factor sets up a new run" in project.stderr
+    lane = _run("--config", str(tmp_path / "lane.toml"), "--source", str(tmp_path), "--series",
+                "a", "--name", "n", "--shift-centre", "previous")
+    assert lane.returncode == 2 and "leave out --shift-centre" in lane.stderr
+
+
 def test_a_computed_project_is_run_again_and_compared(tmp_path: Path) -> None:
     # A computed project in Dynamo's layout, made by the port itself: the same code again,
     # in the run-record layout, agrees everywhere.
@@ -165,3 +205,74 @@ def test_a_run_begun_in_dynamos_layout_is_carried_on_in_it(tmp_path: Path) -> No
             "it") in result.stdout
     assert (run / "log.txt").read_text() == "iteration 1 ok\niteration 2 ok\n"
     assert not (run / "plan.json").exists()
+
+
+def test_a_classification_mask_is_asked_for_by_flag(tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    block = np.zeros((16,) * 3)
+    block[3:11, 5:13, 2:9] = 1
+    path = _write_mrc(tmp_path / "block.mrc", block)
+    result = _run("--export", str(export), "--name", "mra_c", "--seeds", "noise noise",
+                  "--mask-radius", "5", "--schedule", "coarse_to_fine", "--rounds", "2",
+                  "--classification-mask", str(path), "--iterations", "1", "--device", "numpy")
+    assert result.returncode == 0, result.stderr
+    asked = json.loads((export / "mra_c" / "plan.json").read_text())
+    assert asked["setup"]["files"]["classification_mask_file"] == str(path.resolve())
+    assert (export / "mra_c" / "setup" / "classification_mask.mrc").exists()
+    columns, _ = read_particle_table(export / "mra_c" / "ite_0001" / "particles.parquet")
+    assert "classification_cc" in columns
+    # A Dynamo project classifies under its own settings/mask_classification.em; a
+    # lane's [mra] gives the mask.
+    project = _run(str(export / "mra_t"), "--classification-mask", str(path), "--device",
+                   "numpy")
+    assert (project.returncode == 2
+            and "--classification-mask sets up a new run" in project.stderr)
+    lane = _run("--config", str(tmp_path / "lane.toml"), "--source", str(tmp_path), "--series",
+                "a", "--name", "n", "--classification-mask", str(path))
+    assert lane.returncode == 2 and "leave out --classification-mask" in lane.stderr
+
+
+def test_a_symmetry_is_asked_for_by_flag(tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    base = ("--export", str(export), "--seeds", "noise noise", "--mask-radius", "5",
+            "--schedule", "coarse_to_fine", "--rounds", "2", "--iterations", "2",
+            "--device", "numpy")
+    result = _run(*base, "--name", "mra_s", "--symmetry", "c1 c3")
+    assert result.returncode == 0, result.stderr
+    asked = json.loads((export / "mra_s" / "plan.json").read_text())
+    assert [item.get("symmetry") for item in asked["iterations"]] == [None, "c3"]
+    assert all(item["fourier_masks"] for item in asked["iterations"])
+    assert "symmetry by round: 1 c1, 2 c3" in result.stdout
+    assert list((export / "mra_s" / "ite_0001").glob("fmask_*.mrc"))
+    wrong = _run(*base, "--name", "mra_d2", "--symmetry", "d2")
+    assert wrong.returncode == 1 and "dihedral" in wrong.stderr
+    # A Dynamo project symmetrizes as its cards say; a lane's [mra] gives the symmetry.
+    project = _run(str(export / "mra_t"), "--symmetry", "c2", "--device", "numpy")
+    assert project.returncode == 2 and "--symmetry sets up a new run" in project.stderr
+    lane = _run("--config", str(tmp_path / "lane.toml"), "--source", str(tmp_path), "--series",
+                "a", "--name", "n", "--symmetry", "c2")
+    assert lane.returncode == 2 and "leave out --symmetry" in lane.stderr
+
+
+def test_an_axis_offset_is_asked_for_by_flag(tmp_path: Path) -> None:
+    # dynamo_mra_setup.m's axis_offset (2026-12-17): the particles moved onto the axis.
+    export = _export(tmp_path)
+    base = ("--export", str(export), "--seeds", "noise noise", "--mask-radius", "5",
+            "--schedule", "coarse_to_fine", "--rounds", "2", "--iterations", "1",
+            "--device", "numpy", "--symmetry", "c4")
+    result = _run(*base, "--name", "mra_a", "--axis-offset", "-0.45", "-0.45")
+    assert result.returncode == 0, result.stderr
+    asked = json.loads((export / "mra_a" / "plan.json").read_text())
+    assert asked["setup"]["variables"]["axis_offset_px"] == [-0.45, -0.45, 0.0]
+    assert "axis: every particle moved so that the axis through the centre + " \
+        "(-0.45, -0.45, 0) px" in result.stdout
+    for extra, words in ((["--axis-offset", "1"], "takes DX DY or DX DY DZ"),
+                         (["--axis-offset", "1", "2", "--symmetry-expansion", "4"],
+                          "leave out --axis-offset")):
+        refused = _run(*base, "--name", "mra_b", *extra)
+        assert refused.returncode == 2 and words in refused.stderr
+    project = _run(str(export / "mra_t"), "--axis-offset", "1", "2", "--device", "numpy")
+    assert project.returncode == 2 and "--axis-offset sets up a new run" in project.stderr
+    lane = _run("--config", str(tmp_path / "lane.toml"), "--source", str(tmp_path), "--series",
+                "a", "--name", "n", "--axis-offset", "1", "2")
+    assert lane.returncode == 2 and "leave out --axis-offset" in lane.stderr

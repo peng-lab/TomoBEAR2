@@ -50,16 +50,32 @@
 # the run-record layout (docs/run_records.md): plan.json, then setup/, ite_0001/, ...,
 # each with its run.json, the poses as Parquet and the maps as MRC; and writes
 # $EXPORT/${NAME}_classification_report.pdf, TEMPLATE drawn in it as in Dynamo's
-# reports. SHIFT_LIMIT (px of the particles' box, 3 unless given) is how far a
-# particle may move from its box centre in every round, Dynamo's area_search with
-# area_search_modus 1. ROUNDS, ITERATIONS_PER_ROUND ("1 1 1 2 3": one number or one
-# per round) and REFINE_LEVELS (0 to 4, one or one per round) change the schedule's
+# reports. SHIFT_LIMIT (px of the particles' box, 3 unless given; one or one per round)
+# is how far a particle may move from its shift centre, Dynamo's area_search; the
+# centre is the box centre (Dynamo's area_search_modus 1) unless SHIFT_CENTRE=previous
+# (modus 2, the shift the iteration starts from; one or one per round). ROUNDS,
+# ITERATIONS_PER_ROUND ("1 1 1 2 3": one number or one
+# per round) and REFINE_LEVELS (0 or more, one or one per round) change the schedule's
 # rounds (5 for coarse_to_fine, its low-pass in equal steps from FIRST_LOWPASS to
 # LAST_LOWPASS; 1 for fixed), each round's iterations (1 per round; 5 for fixed) and how
 # often each iteration refines its angular grid, halving the step (2: three passes
 # against the iteration's one reference). ANGULAR_STEP ("18 8 7" deg: one or one per
 # round) replaces each round's step, atan(resolution / diameter), refined REFINE_LEVELS
-# times from it; not with GLOBAL_STEP. EARLY_STOP=fsc ends a round once no class's
+# times from it; not with GLOBAL_STEP. Each of these is one value or one per round and
+# Dynamo's own round setting of the name in brackets: LOWPASS (A, low, in place of
+# FIRST_LOWPASS to LAST_LOWPASS or fixed's 16 Fourier px), HIGHPASS (Fourier px, high,
+# 2 unless given), INPLANE_RANGE and INPLANE_STEP (deg, inplane_range and
+# inplane_sampling, the cone's width and step unless given), REFINE_FACTOR
+# (refine_factor, 2 unless given: each refinement level's range in steps of the level
+# before, the step halving whatever it is) and SEARCH_BOX (px, even, dim: the box a
+# round searches in, the full box unless given and the global rounds' smaller one; not
+# with GLOBAL_FULL_BOX). CONE_STEPS=0 keeps each particle's axis.
+# CLASSIFICATION_MASK (a file in the particles' box; Dynamo's mask_classification)
+# chooses each particle's class by its correlations under that mask, computed again
+# after the search; the searches and the averages keep the mask. SYMMETRY (cN or
+# h[dphi,rise], one or one per round; Dynamo's sym, c1 unless given) symmetrizes each
+# reference about the box's z axis before it is searched with, a helical round at the
+# particles' box (GLOBAL_FULL_BOX); Dynamo's dN is not taken. EARLY_STOP=fsc ends a round once no class's
 # even/odd FSC at 0.5 reaches a finer shell than its best for STOP_PATIENCE iterations
 # in a row (1 unless given) and goes on with the next round; unset, every iteration is
 # computed (src/tomobear/mra_stop.py). SYMMETRY_EXPANSION=4 (not Dynamo's) reads every particle four
@@ -73,9 +89,11 @@
 # into a 53.76 A round (2.6 times from bin8's 52 px). A run begun before 2026-11-05 in Dynamo's layout,
 # $EXPORT/${NAME}_port with its settings/setup.json, is carried on in that layout
 # under that name.
-# GPUS, Dynamo's own GPU setting, is refused here: the port
-# searches on every GPU the job has; so are SYMMETRY (but c1) and AXIS_OFFSET, which
-# the port does not model. A NAME that Dynamo has a project of in EXPORT, or a setup
+# AXIS_OFFSET="DX DY" (or "DX DY DZ") px, as dynamo_mra_setup.m takes it, moves every
+# particle so that an axis found at the box centre + (DX, DY) on their average at the
+# starting poses (scripts/rotational_symmetry.py reports it) lands on the box's z axis,
+# which SYMMETRY turns about. GPUS, Dynamo's own GPU setting, is refused here: the port
+# searches on every GPU the job has. A NAME that Dynamo has a project of in EXPORT, or a setup
 # under way (its ${NAME}_seeds and the rest), is refused for a new run: that
 # project's port run is made and carried on with PROJECT, below.
 #
@@ -168,7 +186,9 @@ if [[ -n "${SOURCE:-}" || -n "${EXPORT:-}" || -n "${SPLIT:-}" ]]; then
                 DIAMETER LOWPASS_STEPS MASK_RADIUS MASK_EDGE MASK_FILE GLOBAL_ROUNDS \
                 GLOBAL_STEP GLOBAL_FULL_BOX CONE_STEPS SHIFT_LIMIT ANTIALIAS DATA_FOLDER \
                 SYMMETRY_EXPANSION SYMMETRY_AXIS_OFFSET ROUNDS ITERATIONS_PER_ROUND \
-                REFINE_LEVELS EARLY_STOP STOP_PATIENCE ANGULAR_STEP; do
+                REFINE_LEVELS EARLY_STOP STOP_PATIENCE ANGULAR_STEP LOWPASS HIGHPASS \
+                INPLANE_RANGE INPLANE_STEP REFINE_FACTOR SEARCH_BOX SHIFT_CENTRE \
+                CLASSIFICATION_MASK SYMMETRY AXIS_OFFSET; do
             if [[ -n "${!variable:-}" ]]; then
                 echo "REFUSED: $variable is set, but a lane's MRA takes its settings from" \
                      "[mra] in $CONFIG; unset it" >&2
@@ -181,10 +201,6 @@ if [[ -n "${SOURCE:-}" || -n "${EXPORT:-}" || -n "${SPLIT:-}" ]]; then
     if [[ -n "${GPUS:-}" ]]; then
         echo "GPUS is Dynamo's own GPU setting; the port searches on every GPU of the job" \
              "(--gres=gpu:a40:N)" >&2
-        exit 1
-    fi
-    if [[ -n "${SYMMETRY:-}" && "$SYMMETRY" != c1 ]] || [[ -n "${AXIS_OFFSET:-}" ]]; then
-        echo "SYMMETRY and AXIS_OFFSET are Dynamo's; the port models no symmetry" >&2
         exit 1
     fi
     if [[ -n "${SPLIT:-}" ]]; then
@@ -285,13 +301,20 @@ if [[ -n "${SOURCE:-}${EXPORT:-}${SPLIT:-}" ]]; then
             SYMMETRY_EXPANSION:--symmetry-expansion ROUNDS:--rounds \
             ITERATIONS_PER_ROUND:--iterations-per-round REFINE_LEVELS:--refine-levels \
             EARLY_STOP:--early-stop STOP_PATIENCE:--stop-patience \
-            ANGULAR_STEP:--angular-step; do
+            ANGULAR_STEP:--angular-step LOWPASS:--lowpass HIGHPASS:--highpass \
+            INPLANE_RANGE:--inplane-range INPLANE_STEP:--inplane-step \
+            REFINE_FACTOR:--refine-factor SEARCH_BOX:--search-box SHIFT_CENTRE:--shift-centre \
+            CLASSIFICATION_MASK:--classification-mask SYMMETRY:--symmetry; do
         variable=${pair%%:*}
         if [[ -n "${!variable:-}" ]]; then from+=("${pair#*:}" "${!variable}"); fi
     done
     if [[ -n "${SYMMETRY_AXIS_OFFSET:-}" ]]; then
         read -r -a offset <<< "$SYMMETRY_AXIS_OFFSET"
         from+=(--symmetry-axis-offset "${offset[@]}")
+    fi
+    if [[ -n "${AXIS_OFFSET:-}" ]]; then
+        read -r -a offset <<< "$AXIS_OFFSET"
+        from+=(--axis-offset "${offset[@]}")
     fi
     case "${GLOBAL_FULL_BOX:-}" in
         "" | 0 | false) ;;

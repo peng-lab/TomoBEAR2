@@ -40,7 +40,7 @@ from typing import Any
 import mrcfile  # type: ignore[import-untyped]
 import numpy as np
 
-from tomobear.backends.dynamo_search import search_particles
+from tomobear.backends.dynamo_search import NO_SYMMETRY, search_particles
 from tomobear.dynamo_mra import mra_iteration
 from tomobear.dynamo_mra_project import MraPlan, load_particle
 from tomobear.models import ArtifactKind
@@ -150,7 +150,7 @@ def _setup_identity(plan: MraPlan) -> tuple[dict[str, Any], list[RunInput]]:
     inputs, _ = _particles_input(plan)
     if plan.setup is not None:
         files = plan.setup["files"]
-        for slot in ("reference_file", "mask_file"):
+        for slot in ("reference_file", "mask_file", "classification_mask_file"):
             if files.get(slot):
                 inputs.append(RunInput(slot=slot, path=files[slot],
                                        fingerprint=files_fingerprint([Path(files[slot])])))
@@ -158,6 +158,10 @@ def _setup_identity(plan: MraPlan) -> tuple[dict[str, Any], list[RunInput]]:
     project = plan.source
     state = sorted((project / "settings").glob("template_initial_ref_*.em"))
     state += [project / "settings" / "mask.em"]
+    if plan.classification_mask is not None:
+        # Only then: the runs of projects classified under their alignment mask keep
+        # their fingerprints.
+        state += [project / "settings" / "mask_classification.em"]
     state += sorted((project / "results" / "ite_0001" / "starting_values")
                     .glob("starting_table_ref_*_ite_0001.tbl"))
     inputs.append(RunInput(slot="dynamo_project", path=str(project),
@@ -171,7 +175,15 @@ def _iteration_content(plan: MraPlan, number: int) -> dict[str, Any]:
     # their fingerprints.
     if not search["antialias"]:
         del search["antialias"]
-    return {"iteration": number, "search": search, "mra": plan.mra[number - 1], "fmin": 1}
+    content = {"iteration": number, "search": search, "mra": plan.mra[number - 1], "fmin": 1}
+    # Likewise only in a plan that symmetrizes (2026-12-16): the iteration's symmetry,
+    # and in every iteration of it, that the node keeps its classes' Fourier coverages,
+    # which a symmetrized iteration after it reads.
+    if plan.symmetry is not None:
+        if plan.symmetry_at(number) != NO_SYMMETRY:
+            content["symmetry"] = plan.symmetry_at(number)
+        content["fourier_masks"] = True
+    return content
 
 
 def _identity(
@@ -493,6 +505,9 @@ def _write_setup(plan: MraPlan, add: Callable[..., Path]) -> None:
         _write_mrc(add(ArtifactKind.CLASS_REFERENCE, f"reference_{channel}.mrc"),
                    reference, spacing)
     _write_mrc(add(ArtifactKind.ALIGNMENT_MASK, "mask.mrc"), plan.soft_mask, spacing)
+    if plan.classification_mask is not None:
+        _write_mrc(add(ArtifactKind.CLASSIFICATION_MASK, "classification_mask.mrc"),
+                   plan.classification_mask, spacing)
 
 
 @dataclass(frozen=True)
@@ -503,6 +518,9 @@ class State:
     references: dict[int, np.ndarray]
     poses: dict[int, tuple[np.ndarray, np.ndarray]]
     """Channel: (angles, shifts), each (particles, 3)."""
+    fmasks: dict[int, np.ndarray] | None = None
+    """Each reference's Fourier coverage, where the node kept it (a plan that
+    symmetrizes); None: none kept, or the setup's seeds, whose coverage is full."""
 
 
 def read_state(run: Path, number: int, tags: np.ndarray) -> State:
@@ -526,8 +544,11 @@ def read_state(run: Path, number: int, tags: np.ndarray) -> State:
         rows = np.flatnonzero(columns["channel"] == channel)
         order = rows[_order(ids[rows], tags)]
         poses[channel] = (angles[order], shifts[order])
+    kept = {channel: folder / f"fmask_{channel}.mrc" for channel in surviving}
+    fmasks = ({channel: _read_mrc(path) for channel, path in kept.items()}
+              if kept and all(path.exists() for path in kept.values()) else None)
     return State({channel: _read_mrc(folder / f"average_{channel}.mrc") for channel in surviving},
-                 poses)
+                 poses, fmasks)
 
 
 def _order(ids: np.ndarray, tags: np.ndarray) -> np.ndarray:
@@ -558,10 +579,16 @@ def _write_iteration(plan: MraPlan, number: int, state: State, particles: Sequen
         finally:
             searching += time.perf_counter() - clock
 
+    symmetry = plan.symmetry_at(number)
+    if symmetry != NO_SYMMETRY and number > 1 and state.fmasks is None:
+        raise Refused(f"iteration {number} symmetrizes ({symmetry}) with the Fourier coverage "
+                      "of the averages before it, and the node it starts from kept none")
     clock = time.perf_counter()
     step = mra_iteration(particles, state.references, state.poses, tilt_ranges, plan.soft_mask,
                          plan.settings[number - 1], fmin=1, workers=workers, search=timed_search,
-                         assembly="mra" if plan.mra[number - 1] else "project")
+                         assembly="mra" if plan.mra[number - 1] else "project",
+                         classification_mask=plan.classification_mask, symmetry=symmetry,
+                         fmasks=state.fmasks)
     seconds = time.perf_counter() - clock
     rows = [(channel, step.searches[channel]) for channel in step.computed]
     columns = {
@@ -575,6 +602,11 @@ def _write_iteration(plan: MraPlan, number: int, state: State, particles: Sequen
         "cc": np.concatenate([found.correlations for _, found in rows]),
         "assigned": np.concatenate([step.assignment == channel for channel, _ in rows]),
     }
+    if all(found.classification is not None for _, found in rows):
+        # The CC each particle was classified by, Dynamo's column 11; only then, so a
+        # run classified by the search's own CC keeps the table it had.
+        columns["classification_cc"] = np.concatenate([found.classification
+                                                       for _, found in rows])
     write_particle_table(add(ArtifactKind.PARTICLE_TABLE, PARTICLES), columns,
                          _table_metadata(plan, f"each particle's pose in each channel after "
                                                f"iteration {number}, and its class"))
@@ -582,6 +614,9 @@ def _write_iteration(plan: MraPlan, number: int, state: State, particles: Sequen
     for channel in step.surviving:
         _write_mrc(add(ArtifactKind.CLASS_AVERAGE, f"average_{channel}.mrc"),
                    step.averages[channel].average, spacing)
+        if plan.symmetry is not None:
+            _write_mrc(add(ArtifactKind.FOURIER_MASK, f"fmask_{channel}.mrc"),
+                       step.averages[channel].fmask, spacing)
         selections.append(Selection(
             name=f"class {channel}", kind="particles",
             definition={"column": "channel", "equals": channel, "where": "assigned"},

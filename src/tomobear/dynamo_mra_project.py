@@ -38,8 +38,13 @@ CPU (numpy, float64, the replayed port) or on a torch device.
 Dynamo's CPU downsampling (a card's `dim` below the box) is modelled as the
 iteration setup makes it (`dynamo_mra.mra_iteration`). What the port does not
 model is refused when the plan is read, iteration by iteration: a dim that divides
-the box (Dynamo bins then instead of interpolating), symmetry, CC modes other than
-`use_CC 1`, `localnc 1`, thresholding, a shift area other than a sphere.
+the box (Dynamo bins then instead of interpolating), a symmetry other than 'cN' and
+helical 'h' (`read_symmetry`), symmetrizing without the coverage (`symmetrize_with_fmask 0`) or
+from a starting coverage that Dynamo would divide by (`coverage_divides`; a seed's own,
+0 only past Nyquist, divides nothing and is read), CC modes other than `use_CC 1`,
+`localnc 1`, thresholding, a shift area other than a sphere. Each class's Fourier
+coverage is written beside its average (`fmask_average_ref_K_ite_N.em`), as Dynamo
+writes it, and a symmetrized iteration reads the one before's back.
 """
 
 from __future__ import annotations
@@ -54,7 +59,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from tomobear.backends.dynamo_search import SearchSettings, search_particles
+from tomobear.backends.dynamo_search import (
+    NO_SYMMETRY,
+    SearchSettings,
+    coverage_divides,
+    resize_mask,
+    search_particles,
+    symmetry_name,
+)
 from tomobear.dynamo_mra import mra_iteration
 from tomobear.reports.dynamo_project import (
     DYNAMO_TIME,
@@ -103,10 +115,26 @@ class MraPlan:
     setup: dict[str, Any] | None = None
     """What the pipeline's setup made the plan from, when it made it
     (`mra_setup.plan_from_export`); the run keeps it as `settings/setup.json`."""
+    classification_mask: np.ndarray | None = None
+    """The mask the particles are classified under, when it is not `soft_mask`
+    (Dynamo's file_mask_classification; `dynamo_mra.mra_iteration`). None: the search's
+    own CC, under the alignment mask."""
+    symmetry: list[str] | None = None
+    """Per iteration, its round's symmetry as `symmetry_name` writes it ('c4', 'h[-60,8]';
+    Dynamo's sym), when some iteration has one. None: C1 throughout."""
+
+    def __post_init__(self) -> None:
+        if self.symmetry is not None and len(self.symmetry) != len(self.settings):
+            raise ValueError(f"{len(self.symmetry)} symmetries for {len(self.settings)} "
+                             "iterations")
+
+    def symmetry_at(self, number: int) -> str:
+        """Iteration `number`'s symmetry, counted from 1."""
+
+        return NO_SYMMETRY if self.symmetry is None else self.symmetry[number - 1]
 
 
 _REFUSED = {
-    "sym": ("c1",),
     "use_CC": ("1",),
     "localnc": ("1",),
     "threshold_modus": ("0",),
@@ -134,6 +162,14 @@ def _card_settings(card: dict[str, str], box: int, number: int) -> SearchSetting
               .strip("[] ").split()]
     if len(limits) != 3 or len(set(limits)) != 1:
         wrong["area_search"] = card.get("area_search", "")
+    try:
+        symmetric = symmetry_name(card.get("sym", NO_SYMMETRY)) != NO_SYMMETRY
+    except ValueError:
+        wrong["sym"] = card["sym"]
+    else:
+        # Off, Dynamo symmetrizes a reference without its coverage: not ported.
+        if symmetric and card.get("symmetrize_with_fmask", "1").strip() != "1":
+            wrong["symmetrize_with_fmask"] = card["symmetrize_with_fmask"]
     if wrong:
         raise ValueError(f"iteration {number}: outside what the port models: {wrong}")
     return SearchSettings(
@@ -167,6 +203,13 @@ def plan_from_dynamo(project: Path, *, iterations: int | None = None) -> MraPlan
     table = table[np.argsort(table[:, TAG], kind="stable")]
     soft_mask = read_em(settings / "mask.em").astype(float)
     box = soft_mask.shape[0]
+    # Dynamo copies file_mask_classification here when it unfolds the project; the
+    # plugin classifies by column 11 when it is not the alignment mask voxel for voxel.
+    classifying = settings / "mask_classification.em"
+    classification_mask = (read_em(classifying).astype(float) if classifying.exists()
+                           else None)
+    if classification_mask is not None and np.array_equal(classification_mask, soft_mask):
+        classification_mask = None
     cards = []
     number = 1
     while iterations is None or number <= iterations:
@@ -193,11 +236,34 @@ def plan_from_dynamo(project: Path, *, iterations: int | None = None) -> MraPlan
     if len(references) > 1 and not all(mra):
         raise ValueError(f"{project}: mra 0 with {len(references)} references, each refined "
                          "on its own: outside what the port models")
+    searches = [_card_settings(card, box, index) for index, card in enumerate(cards, 1)]
+    symmetry = [symmetry_name(card.get("sym", NO_SYMMETRY)) for card in cards]
+    if symmetry[0] != NO_SYMMETRY:
+        # Iteration 1 symmetrizes each seed with its starting coverage, which the port
+        # takes as full (later iterations take their averages'). Dynamo's own setup
+        # writes it full, and so does dynamo_mra_setup.m for a map or noise seed; for a
+        # subset or blob seed that script writes the average's own, 0 past Nyquist. Taken
+        # as full only where Dynamo then divides nothing (`coverage_divides`, at the box
+        # iteration 1 searches at), which leaves the seed as a full coverage would.
+        opening = searches[0]
+        small = opening.dim if opening.dim not in (0, box) else 0
+        for path in sorted(settings.glob("fmask_initial_ref_*.em")):
+            coverage = read_em(path).astype(float)
+            if np.all(coverage == 1):
+                continue
+            if small:
+                coverage = resize_mask(coverage, small, antialias=opening.antialias)
+            if coverage_divides(coverage, symmetry[0]):
+                raise ValueError(
+                    f"{project}: {path.name}, the seed's starting coverage, turned by "
+                    f"{symmetry[0]}, varies inside the sphere, so Dynamo divides iteration "
+                    "1's reference by it; the port starts from a full coverage: outside "
+                    "what it models")
     return MraPlan(
         source=project, particles=particles, table=table, references=references,
-        reference_notes=notes, soft_mask=soft_mask,
-        settings=[_card_settings(card, box, index) for index, card in enumerate(cards, 1)],
-        cards=cards, mra=mra, seed_groups=groups,
+        reference_notes=notes, soft_mask=soft_mask, settings=searches,
+        cards=cards, mra=mra, seed_groups=groups, classification_mask=classification_mask,
+        symmetry=None if all(name == NO_SYMMETRY for name in symmetry) else symmetry,
     )
 
 
@@ -260,7 +326,8 @@ def _card_text(values: dict[str, Any]) -> str:
     return "".join(f"{name}={value};\n" for name, value in values.items())
 
 
-def _search_fields(settings: SearchSettings, box: int) -> dict[str, Any]:
+def _search_fields(settings: SearchSettings, box: int,
+                   symmetry: str = NO_SYMMETRY) -> dict[str, Any]:
     return {
         "cone_range": f"{settings.cone_aperture:g}", "cone_sampling": f"{settings.cone_sampling:g}",
         "inplane_range": f"{settings.inplane_range:g}",
@@ -268,7 +335,7 @@ def _search_fields(settings: SearchSettings, box: int) -> dict[str, Any]:
         "refine": settings.refine, "refine_factor": f"{settings.refine_factor:g}",
         "high": f"{settings.high:g}", "low": f"{settings.low:g}", "dim": settings.dim or box,
         "area_search": " ".join([f"{settings.shift_limit:g}"] * 3),
-        "area_search_modus": settings.area_search_modus, "sym": "c1", "use_CC": 1,
+        "area_search_modus": settings.area_search_modus, "sym": symmetry, "use_CC": 1,
         "localnc": 1, "threshold_modus": 0,
     }
 
@@ -285,13 +352,15 @@ def _write_vpr(path: Path, plan: MraPlan, name: str, destination: str, box: int,
     card: dict[str, Any] = {
         "name_project": name, "folder_data": _folder(plan).name,
         "file_template_initial": f"{name}_seeds", "file_mask": f"{name}/settings/mask.em",
-        "file_mask_classification": f"{name}/settings/mask.em",
+        "file_mask_classification": (f"{name}/settings/mask.em"
+                                     if plan.classification_mask is None
+                                     else f"{name}/settings/mask_classification.em"),
         "file_mask_smoothing": f"{name}/settings/mask.em", "feature_data_sidelength": box,
         "feature_extension_data": "mrc" if any(_folder(plan).glob("*.mrc")) else "em",
         "destination": destination, "how_many_processors": 1, "apix": spacing or 1,
     }
     for round_, settings in enumerate(plan.settings, 1):
-        fields = _search_fields(settings, box)
+        fields = _search_fields(settings, box, plan.symmetry_at(round_))
         fields["area_search"] = np.array([settings.shift_limit] * 3)
         card.update({f"{key}_r{round_}": value for key, value in fields.items()})
         card.update({f"ite_r{round_}": 1, f"nref_r{round_}": nref,
@@ -377,6 +446,8 @@ def _write_start(plan: MraPlan, out: Path, destination: str, spacing: float | No
         (out / "settings").mkdir(parents=True, exist_ok=True)
         (out / "settings" / "setup.json").write_text(json.dumps(plan.setup, indent=1) + "\n")
     write_em(out / "settings" / "mask.em", plan.soft_mask)
+    if plan.classification_mask is not None:
+        write_em(out / "settings" / "mask_classification.em", plan.classification_mask)
     starting = out / "results" / "ite_0001" / "starting_values"
     for channel in plan.references:
         _write_table(starting / f"starting_table_ref_{channel:03d}_ite_0001.tbl",
@@ -429,6 +500,11 @@ def _finished(plan: MraPlan, out: Path) -> int:
     mask = settings / "mask.em"
     if not mask.exists() or not _same_map(read_em(mask), plan.soft_mask):
         differ.append("mask")
+    classifying = settings / "mask_classification.em"
+    if (classifying.exists() != (plan.classification_mask is not None)
+            or (plan.classification_mask is not None
+                and not _same_map(read_em(classifying), plan.classification_mask))):
+        differ.append("classification mask")
     starting = out / "results" / "ite_0001" / "starting_values"
     for channel in plan.references:
         table = starting / f"starting_table_ref_{channel:03d}_ite_0001.tbl"
@@ -438,7 +514,8 @@ def _finished(plan: MraPlan, out: Path) -> int:
     for number, searched in enumerate(plan.settings[:done], 1):
         card_path = out / "cards" / f"ite_{number:04d}" / f"card_ite_ite_{number:04d}.card"
         card = read_card(card_path) if card_path.exists() else {}
-        expected = {**_search_fields(searched, box), "mra": int(plan.mra[number - 1]),
+        expected = {**_search_fields(searched, box, plan.symmetry_at(number)),
+                    "mra": int(plan.mra[number - 1]),
                     "folder_data": _folder(plan).name}
         changed = [key for key, value in expected.items() if card.get(key) != str(value)]
         if changed:
@@ -465,19 +542,25 @@ def _same_map(written: np.ndarray, planned: np.ndarray) -> bool:
     return float(np.abs(written - planned).max()) <= 1e-6 * scale
 
 
-def _written(out: Path, number: int) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
-    """The references and tables iteration `number` left the next one, read as written."""
+def _written(out: Path, number: int) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray],
+                                             dict[int, np.ndarray]]:
+    """The references, tables and Fourier coverages iteration `number` left the next one,
+    read as written; a coverage only where its file is (runs before 2026-12-16 wrote
+    none)."""
 
     averages = out / "results" / f"ite_{number:04d}" / "averages"
     following = (out / "results" / f"ite_{number + 1:04d}"
                  / f"currently_surviving_references_ite_{number + 1:04d}.txt")
     channels = [int(token) for token in following.read_text().split()]
-    references, tables = {}, {}
+    references, tables, fmasks = {}, {}, {}
     for channel in channels:
         stem = f"ref_{channel:03d}_ite_{number:04d}"
         references[channel] = read_em(averages / f"average_{stem}.em").astype(float)
         tables[channel] = read_table(averages / f"refined_table_{stem}.tbl")
-    return references, tables
+        coverage = averages / f"fmask_average_{stem}.em"
+        if coverage.exists():
+            fmasks[channel] = read_em(coverage).astype(float)
+    return references, tables, fmasks
 
 
 def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
@@ -485,11 +568,12 @@ def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
              destination: str, workers: int, log: Callable[[str], None], first: int) -> None:
     name = out.name
     box = plan.soft_mask.shape[0]
+    fmasks: dict[int, np.ndarray] = {}  # iteration 1's: full, as the plan was read
     if first == 1:
         references = dict(plan.references)
         tables = {channel: plan.table.copy() for channel in references}
     else:
-        references, tables = _written(out, first - 1)
+        references, tables, fmasks = _written(out, first - 1)
     searching = 0.0
 
     def timed_search(*args: Any, **kwargs: Any) -> list:
@@ -515,9 +599,16 @@ def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
         clock = time.perf_counter()
         starts = {channel: (tables[channel][:, 6:9], tables[channel][:, 3:6])
                   for channel in references}
+        symmetry = plan.symmetry_at(number)
+        if symmetry != NO_SYMMETRY and number > 1 and set(fmasks) != set(references):
+            raise ValueError(f"{out}: iteration {number - 1} left no Fourier coverage for "
+                             f"channel(s) {sorted(set(references) - set(fmasks))}, which "
+                             f"iteration {number} symmetrizes with; give the run a new name")
         step = mra_iteration(particles, references, starts, tilt_ranges, plan.soft_mask,
                              settings, fmin=1, workers=workers, search=timed_search,
-                             assembly="mra" if plan.mra[number - 1] else "project")
+                             assembly="mra" if plan.mra[number - 1] else "project",
+                             classification_mask=plan.classification_mask,
+                             symmetry=symmetry, fmasks=fmasks)
         seconds = time.perf_counter() - clock
         finished = datetime.now()
         for channel in step.computed:
@@ -526,6 +617,8 @@ def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
             if rows.shape[1] < TABLE_COLUMNS:
                 rows = np.pad(rows, ((0, 0), (0, TABLE_COLUMNS - rows.shape[1])))
             rows[:, 3:6], rows[:, 6:9], rows[:, CC] = found.shifts, found.angles, found.correlations
+            if found.classification is not None:
+                rows[:, CC + 1] = found.classification
             rows[:, AVERAGED] = (step.assignment == channel).astype(float)
             rows[:, CLASS] = step.assignment
             _write_table(averages / f"refined_table_ref_{channel:03d}_ite_{number:04d}.tbl",
@@ -533,13 +626,16 @@ def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
         for channel in step.surviving:
             write_em(averages / f"average_ref_{channel:03d}_ite_{number:04d}.em",
                      step.averages[channel].average)
+            write_em(averages / f"fmask_average_ref_{channel:03d}_ite_{number:04d}.em",
+                     step.averages[channel].fmask)
         following = out / "results" / f"ite_{number + 1:04d}"
         following.mkdir(parents=True, exist_ok=True)
         (following / f"currently_surviving_references_ite_{number + 1:04d}.txt").write_text(
             " ".join(str(channel) for channel in step.surviving) + "\n")
         card = {
             "name_project": name, "database_ite": number, "nref": len(step.computed),
-            "mra": int(plan.mra[number - 1]), **_search_fields(settings, box),
+            "mra": int(plan.mra[number - 1]),
+            **_search_fields(settings, box, plan.symmetry_at(number)),
             "folder_data": _folder(plan).name, "file_template_initial": f"{name}_seeds",
             "feature_data_sidelength": box, "destination": destination,
             "time_start_computation": started.strftime(DYNAMO_TIME),
@@ -556,7 +652,7 @@ def _iterate(plan: MraPlan, out: Path, particles: list[np.ndarray],
             f"{searching / 60:.1f} of it searching")
         # The next iteration starts from the files, as Dynamo's does and as a run
         # carried on after a stop must: the averages float32, the tables as written.
-        references, tables = _written(out, number)
+        references, tables, fmasks = _written(out, number)
 
 
 def torch_search(device: str, dtype: str, chunk: int, devices: int = 1,

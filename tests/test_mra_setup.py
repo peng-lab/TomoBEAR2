@@ -9,14 +9,23 @@ rounds scripts/dynamo_mra_setup.m printed for projects of the CZII export (box 4
 from dataclasses import replace
 from pathlib import Path
 
+import mrcfile
 import numpy as np
 import pytest
 from test_dynamo_mra_project import BOX, _project
+from test_symmetry_expansion import _asymmetric, _cc, _fourfold, _inside, _particles, _poses, _raw
 
 from tomobear.backends.dynamo_search import SearchSettings, average_class
 from tomobear.dynamo_mra_project import _particle, run_mra_project
-from tomobear.mra_setup import plan_from_export, search_rounds, seed_draws, soft_sphere
+from tomobear.mra_setup import (
+    onto_axis,
+    plan_from_export,
+    search_rounds,
+    seed_draws,
+    soft_sphere,
+)
 from tomobear.reports.dynamo_project import read_dynamo_classification, read_table
+from tomobear.symmetry_expansion import SymmetryExpansion
 
 PIXEL = 10.0
 
@@ -197,7 +206,6 @@ def test_angular_steps_replace_the_atan_step_and_refine_from_it() -> None:
     ({"schedule": "coarse_to_fine", "angular_steps": [0]}, "above 0 and at most 180"),
     ({"schedule": "coarse_to_fine", "global_rounds": 1, "global_step": 18,
       "angular_steps": [9]}, "leave out global_step"),
-    ({"schedule": "fixed", "angular_steps": [3]}, "Dynamo's 5 deg steps"),
     ({"schedule": "fixed", "rounds": 2}, "one band in one round, not 2"),
     ({"schedule": "coarse_to_fine", "rounds": 1}, "at least 2 rounds"),
     ({"schedule": "coarse_to_fine", "rounds": 0}, "whole number above 0"),
@@ -207,8 +215,7 @@ def test_angular_steps_replace_the_atan_step_and_refine_from_it() -> None:
     ({"schedule": "coarse_to_fine", "iterations": [1, 2]}, r"one per round \(5 rounds\)"),
     ({"schedule": "coarse_to_fine", "rounds": 3, "iterations": [1, 1, 1, 1, 1]},
      r"one per round \(3 rounds\)"),
-    ({"schedule": "coarse_to_fine", "refine_levels": 5}, "from 0 to 4"),
-    ({"schedule": "coarse_to_fine", "refine_levels": [-1]}, "from 0 to 4"),
+    ({"schedule": "coarse_to_fine", "refine_levels": [-1]}, "at least 0"),
     ({"schedule": "coarse_to_fine", "rounds": 3, "cone_steps": [3, 3, 3, 3, 3]},
      r"one per round \(3 rounds\)"),
     ({"schedule": "coarse_to_fine", "rounds": 3, "global_rounds": 4}, "schedule's 3 rounds"),
@@ -422,3 +429,253 @@ def test_the_shift_limit_reaches_every_round_and_only_the_search(tmp_path: Path)
     for wrong in (0, 8):
         with pytest.raises(ValueError, match="shift_limit must be above 0 and below half"):
             _plan(export, shift_limit=wrong)
+
+
+def test_dynamos_round_settings_reach_the_search_round_by_round() -> None:
+    # What Dynamo sets in every round and dynamo_mra_setup.m fixed (2026-12-15): one
+    # value for every round or one per round.
+    rounds = search_rounds(*CZII, schedule="coarse_to_fine", global_rounds=1,
+                           lowpass=[45, 40, 30, 25, 22], highpass=[1, 2, 2, 3, 3],
+                           inplane_range=[360, 30, 20, 20, 0], inplane_step=4,
+                           refine_factor=1.5, search_box=[28, 48, 48, 40, 48])
+    found = [r.settings(48, limit, centre) for r, limit, centre in zip(
+        rounds, [4, 3, 3, 2, 2], ["box", "box", "previous", "previous", "previous"],
+        strict=True)]
+    # 480.6 A of box over each low-pass, rounded as MATLAB rounds.
+    assert [s.low for s in found] == [11, 12, 16, 19, 22]
+    assert [s.high for s in found] == [1, 2, 2, 3, 3]
+    assert [s.inplane_range for s in found] == [360, 30, 20, 20, 0]
+    assert {s.inplane_sampling for s in found} == {4}
+    assert {s.refine_factor for s in found} == {1.5}
+    assert [s.dim for s in found] == [28, 0, 0, 40, 0]
+    assert [(s.shift_limit, s.area_search_modus) for s in found] == [
+        (4, 1), (3, 1), (3, 2), (2, 2), (2, 2)]
+    # The cone stays the schedule's: three of each round's atan step, from its low-pass.
+    assert found[0].cone_aperture == 360
+    assert [s.cone_aperture for s in found[1:]] == pytest.approx([3 * r.step for r in rounds[1:]])
+    assert rounds[3].describe(4, *CZII) == (
+        "round 4: 1 iteration(s), high-pass 3 px, low-pass 19 px (25.3 A), cone 15.0 deg in "
+        "5.0 deg steps refined 2 times by 2 to 1.2 deg, particles at 40 px of 48; in-plane "
+        "20.0 deg in 4.0 deg steps refined to 1.0 deg; each level searches 1.5 steps of the "
+        "level before")
+    assert rounds[4].describe(5, *CZII).endswith("; no in-plane turn; each level searches 1.5 "
+                                                 "steps of the level before")
+    # Left out, every round as before.
+    assert search_rounds(*CZII, schedule="coarse_to_fine", global_rounds=1, highpass=None,
+                         inplane_range=None, refine_factor=None) == search_rounds(
+        *CZII, schedule="coarse_to_fine", global_rounds=1)
+
+
+def test_the_fixed_schedule_takes_a_low_pass_a_step_and_a_closed_cone() -> None:
+    (usual,) = search_rounds(*CZII, schedule="fixed")
+    assert (usual.low, usual.step, usual.cone_range) == (16, 5.0, 15.0)
+    (given,) = search_rounds(*CZII, schedule="fixed", lowpass=40, angular_steps=[4])
+    assert (given.low, given.step, given.cone_range) == (12, 4.0, 12.0)
+    # No cone: the axis stays and the particle turns about it, as far as given.
+    (axis,) = search_rounds(*CZII, schedule="fixed", cone_steps=[0], inplane_range=30)
+    settings = axis.settings(48)
+    assert (settings.cone_aperture, settings.inplane_range) == (0, 30)
+    assert "no cone: each particle keeps its axis; in-plane 30.0 deg" in axis.describe(1, *CZII)
+    (still,) = search_rounds(*CZII, schedule="fixed", cone_steps=[0])
+    assert still.settings(48).inplane_range == 0
+    assert "no angular search" in still.describe(1, *CZII)
+
+
+@pytest.mark.parametrize("given, refusal", [
+    ({"lowpass": [40, 30]}, r"one per round \(5 rounds\)"),
+    ({"lowpass": 0}, "above 0 A"),
+    ({"lowpass": 15}, "Nyquist"),
+    ({"lowpass": 40, "highpass": 12}, "between the high-pass"),
+    ({"highpass": 0}, "between the high-pass"),
+    ({"highpass": True}, "highpass takes Fourier px"),
+    ({"inplane_range": 400}, "from 0 to 360"),
+    ({"inplane_step": 0}, "above 0 and at most 180"),
+    ({"refine_factor": 0}, "refine_factor must be above 0"),
+    ({"search_box": 30.5}, "search_box takes whole px"),
+    ({"search_box": 50}, "at most the particles' 48 px box"),
+    ({"search_box": 24}, "which divides it"),
+    ({"search_box": 40, "global_rounds": 1, "global_full_box": True},
+     "leave out global_full_box"),
+])
+def test_dynamos_round_settings_out_of_range_are_refused(given, refusal) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        search_rounds(*CZII, schedule="coarse_to_fine", **given)
+
+
+def test_a_low_pass_list_is_a_variable_and_the_rest_reach_only_the_search(
+        tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    usual = _plan(export)
+    assert "lowpass_angstrom" not in usual.setup["variables"]
+    assert not {"high_px", "refine_factor", "inplane_range_deg"} & {
+        key for one in usual.setup["derived"]["rounds"] for key in one}
+    # The low-passes replace first to last, which the variables then leave empty.
+    listed = _plan(export, lowpass=[50, 40, 30, 25, 22])
+    assert listed.setup["variables"] == {
+        **usual.setup["variables"], "first_lowpass_angstrom": None,
+        "last_lowpass_angstrom": None, "lowpass_steps": None,
+        "lowpass_angstrom": [50.0, 40.0, 30.0, 25.0, 22.0]}
+    assert [s.low for s in listed.settings] == [3, 4, 5, 6, 7]
+    # The rest change the search and not the setup's results.
+    searched = _plan(export, highpass=1, inplane_step=3, refine_factor=1.5,
+                     shift_limit=[3, 3, 2, 2, 2], shift_centre="previous")
+    assert searched.setup["variables"] == usual.setup["variables"]
+    for channel, reference in usual.references.items():
+        np.testing.assert_array_equal(searched.references[channel], reference)
+    assert {(s.high, s.inplane_sampling, s.refine_factor, s.area_search_modus)
+            for s in searched.settings} == {(1.0, 3.0, 1.5, 2)}
+    assert [s.shift_limit for s in searched.settings] == [3, 3, 2, 2, 2]
+    assert [card["area_search"] for card in searched.cards] == ["3 3 3"] * 2 + ["2 2 2"] * 3
+    assert {(card["high"], card["inplane_sampling"], card["refine_factor"],
+             card["area_search_modus"]) for card in searched.cards} == {("1", "3", "1.5", "2")}
+    assert {(one["high_px"], one["inplane_sampling_deg"], one["refine_factor"])
+            for one in searched.setup["derived"]["rounds"]} == {(1.0, 3.0, 1.5)}
+    with pytest.raises(ValueError, match="shift_centre is 'box'"):
+        _plan(export, shift_centre="particle")
+    with pytest.raises(ValueError, match=r"one per round \(5 rounds\)"):
+        _plan(export, shift_limit=[3, 2])
+
+
+def _write_mrc(path: Path, volume: np.ndarray) -> Path:
+    with mrcfile.new(path, overwrite=True) as handle:
+        handle.set_data(volume.astype(np.float32))
+    return path
+
+
+def test_a_classification_mask_is_the_plans_and_the_setups_only_when_it_is_another(
+        tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    block = np.zeros((BOX,) * 3)
+    block[3:11, 5:13, 2:9] = 1
+    path = _write_mrc(tmp_path / "block.mrc", block)
+    plan = _plan(export, classification_mask_file=path)
+    np.testing.assert_array_equal(plan.classification_mask, block)
+    assert plan.setup["files"]["classification_mask_file"] == str(path.resolve())
+    np.testing.assert_array_equal(plan.soft_mask, soft_sphere(5, BOX, 2).astype(float))
+    assert _plan(export).classification_mask is None
+    assert "classification_mask_file" not in _plan(export).setup["files"]
+    # The alignment mask again: Dynamo's plugin then classifies by the search's CC.
+    same = _write_mrc(tmp_path / "same.mrc", soft_sphere(5, BOX, 2))
+    assert _plan(export, classification_mask_file=same).classification_mask is None
+
+
+@pytest.mark.parametrize("volume, seeds, refusal", [
+    (None, ["subset", "blob", "noise"], "no classification_mask_file"),
+    (np.ones((BOX,) * 3), ["map"], "chooses between channels"),
+    (np.ones((BOX + 2,) * 3), ["subset", "blob", "noise"], f"is not a {BOX} px box"),
+    (np.zeros((BOX,) * 3), ["subset", "blob", "noise"], "is 0 everywhere"),
+])
+def test_a_classification_mask_that_cannot_classify_is_refused(
+        tmp_path: Path, volume, seeds, refusal) -> None:
+    export = _export(tmp_path)
+    path = tmp_path / "cmask.mrc"
+    if volume is not None:
+        _write_mrc(path, volume)
+    reference = _write_mrc(tmp_path / "map.mrc", np.ones((BOX,) * 3))
+    extra = {"reference_file": reference} if seeds == ["map"] else {}
+    with pytest.raises(ValueError, match=refusal):
+        _plan(export, seeds=seeds, classification_mask_file=path, **extra)
+
+
+def test_a_symmetry_reaches_each_iterations_card_and_a_run_of_another_is_another_plan(
+        tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    assert _plan(export).symmetry is None
+    lines: list[str] = []
+    plan = _plan(export, symmetry="C4", log=lines.append)
+    count = len(plan.settings)
+    assert plan.symmetry == ["c4"] * count
+    assert [card["sym"] for card in plan.cards] == ["c4"] * count
+    assert any(line.startswith("symmetry: c4 in every round") for line in lines)
+    per_round = ["c1"] * (count - 1) + ["c3"]
+    stepped = _plan(export, symmetry=per_round)
+    assert stepped.symmetry == per_round and stepped.cards[-1]["sym"] == "c3"
+    for given, refusal in (("d2", "dihedral"), (["c2", "c2"], "one per round")):
+        with pytest.raises(ValueError, match=refusal):
+            _plan(export, symmetry=given)
+
+    def first(made):
+        return replace(made, settings=made.settings[:1],
+                       symmetry=None if made.symmetry is None else made.symmetry[:1])
+
+    out = export / "mra_x_port"
+    run_mra_project(first(plan), out, log=lambda _: None)
+    assert (out / "results" / "ite_0001" / "averages"
+            / "fmask_average_ref_001_ite_0001.em").exists()
+    with pytest.raises(ValueError, match=r"another plan .*\(iteration 1's sym\)"):
+        run_mra_project(first(_plan(export, symmetry="c2")), out, log=lambda _: None,
+                        resume=True)
+
+
+def test_a_helical_round_is_searched_at_the_particles_box_and_averages_copies(
+        tmp_path: Path) -> None:
+    # Dynamo takes the rise in px of the box it symmetrizes: the search box for the
+    # search, the particles' for the classification CCs. A global round searched at a
+    # smaller box would make one rise two, so it is refused.
+    export = _export(tmp_path)
+    plan = _plan(export, symmetry="H[-40, 3, 3]")
+    assert plan.symmetry == ["h[-40,3,3]"] * len(plan.settings)
+    assert {card["sym"] for card in plan.cards} == {"h[-40,3,3]"}
+    with pytest.raises(ValueError, match=r"round 1 is helical \(h\[-40,3,3\]\) and searched at"):
+        _plan(export, symmetry="h[-40,3,3]", global_rounds=1)
+    full = _plan(export, symmetry="h[-40,3,3]", global_rounds=1, global_full_box=True)
+    assert full.cards[0]["sym"] == "h[-40,3,3]"
+    # A rise too long for the box: Dynamo's default would average no copy at all.
+    with pytest.raises(ValueError, match=r"averages 0 copies on the 16 px box"):
+        _plan(export, symmetry="h[-40,30]")
+    with pytest.raises(ValueError, match="fourth number"):
+        _plan(export, symmetry="h[-40,3,3,6]")
+
+
+def test_moving_onto_the_axis_brings_an_axis_off_the_centre_onto_the_box_s():
+    """dynamo_mra_setup.m's axis_offset, checked by array turns and rolls, not by the
+    resampling it moves the shifts for: particles of a map fourfold about the centre +
+    (1, -2) average, at the moved shifts, to that map moved by -(1, -2, 1), fourfold about
+    the z axis through voxel N / 2 that Dynamo's operators turn about."""
+    offset = (1.0, -2.0, 1.0)
+    symmetric = np.roll(_fourfold(_asymmetric()), (1, -2, 1), axis=(0, 1, 2))
+    angles, shifts = _poses(12, 4)
+    particles = _particles(symmetric, angles, shifts)
+    inside = _inside(7.0)
+    plain = _raw(particles, angles, shifts)
+    moved = _raw(particles, angles, onto_axis(angles, shifts, offset))
+    # The same map up to the average's normalization over its mask, which moves with it.
+    assert _cc(moved, np.roll(plain, (-1, 2, -1), axis=(0, 1, 2)), inside) > 1 - 1e-9
+    good = _cc(moved, _fourfold(moved), inside)
+    assert good > 0.999
+    # The test has power: unmoved, or moved the other way, the map is not fourfold about
+    # the box's axis.
+    assert _cc(plain, _fourfold(plain), inside) < good - 0.1
+    away = _raw(particles, angles, onto_axis(angles, shifts, [-one for one in offset]))
+    assert _cc(away, _fourfold(away), inside) < good - 0.1
+
+
+def test_an_axis_offset_moves_the_starting_table_and_the_seeds_and_is_a_variable(
+        tmp_path: Path) -> None:
+    export = _export(tmp_path)
+    exported = read_table(export / "initial.tbl")
+    exported = exported[np.argsort(exported[:, 0], kind="stable")]
+    plain = _plan(export, symmetry="c4")
+    assert "axis_offset_px" not in plain.setup["variables"]
+    lines: list[str] = []
+    moved = _plan(export, symmetry="c4", axis_offset=[0.5, -0.25], log=lines.append)
+    np.testing.assert_array_equal(
+        moved.table[:, 3:6], onto_axis(exported[:, 6:9], exported[:, 3:6], [0.5, -0.25, 0.0]))
+    np.testing.assert_array_equal(np.delete(moved.table, [3, 4, 5], axis=1),
+                                  np.delete(plain.table, [3, 4, 5], axis=1))
+    assert moved.setup["variables"]["axis_offset_px"] == [0.5, -0.25, 0.0]
+    assert any(line.startswith("axis: every particle moved so that the axis through the "
+                               "centre + (0.5, -0.25, 0) px") for line in lines)
+    # The subset seed is averaged at the moved poses, as the setup averages it.
+    assert not np.allclose(moved.references[1], plain.references[1])
+    np.testing.assert_array_equal(moved.references[3], plain.references[3])  # noise
+    # Nothing to move is no offset: the same plan as without it.
+    still = _plan(export, symmetry="c4", axis_offset=[0, 0, 0])
+    assert still.setup == plain.setup
+    np.testing.assert_array_equal(still.table, plain.table)
+    for given, refusal in (([0.5], "axis_offset is"), ([1, 2, 3, 4], "axis_offset is"),
+                           ("ab", "axis_offset is")):
+        with pytest.raises(ValueError, match=refusal):
+            _plan(export, axis_offset=given)
+    with pytest.raises(ValueError, match="an axis of its own"):
+        _plan(export, axis_offset=[0.5, 0.5], symmetry_expansion=SymmetryExpansion(4))
