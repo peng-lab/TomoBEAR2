@@ -15,6 +15,7 @@ from tomobear import cli
 from tomobear.artifacts import ArtifactRegistry
 from tomobear.backends.alignment import ImodTiltXcorrAlignmentBackend
 from tomobear.backends.motion import MotionCor3MotionCorrectionBackend
+from tomobear.backends.protocols import variant_label, variant_suffix
 from tomobear.backends.restoration import IsoNet2RestorationBackend
 from tomobear.backends.segmentation import MemBrainSegSegmentationBackend
 from tomobear.models import (
@@ -1186,6 +1187,168 @@ def test_segment_tomogram_command_updates_registry(
     updated = ArtifactRegistry.load(registry_path)
     assert len(updated.by_kind(ArtifactKind.SEGMENTATION)) == 1
     assert len(updated.by_kind(ArtifactKind.QC)) == 1
+
+
+def _tomogram_and_restored(tmp_path: Path) -> tuple[Path, Path, ArtifactRegistry]:
+    """A registry with TS_TEST's labelled tomogram, a restored copy of it, and a stranger."""
+
+    def volume(
+        artifact_id: str, kind: ArtifactKind, series: str = "TS_TEST", **parameters: object
+    ) -> Artifact:
+        path = tmp_path / f"{artifact_id.replace(':', '_')}.zarr"
+        zarr.save(path, np.ones((2, 3, 4), dtype=np.float32))
+        return Artifact(
+            id=artifact_id,
+            variant="bin4" if kind is ArtifactKind.TOMOGRAM else None,
+            kind=kind,
+            path=path,
+            shape=(2, 3, 4),
+            dtype="float32",
+            axis_order=AxisOrder.ZYX,
+            pixel_spacing_angstrom=7.84,
+            parameters={"tilt_series_id": series, "tomogram_branch": "full", **parameters},
+        )
+
+    registry = ArtifactRegistry.empty()
+    registry.add(volume("TS_TEST:tomogram:fine:bin4", ArtifactKind.TOMOGRAM))
+    registry.add(
+        volume(
+            "TS_TEST:tomogram:full:isonet2:n2n:bin4",
+            ArtifactKind.DENOISED_TOMOGRAM,
+            input_tomogram_id="TS_TEST:tomogram:fine:bin4",
+        )
+    )
+    registry.add(volume("TS_OTHER:tomogram:fine:bin4", ArtifactKind.TOMOGRAM, "TS_OTHER"))
+    registry_path = tmp_path / "artifacts.json"
+    registry.write(registry_path)
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(_manifest(tmp_path / "movie.mrc").model_dump_json())
+    return registry_path, manifest_path, registry
+
+
+def test_segment_tomogram_segments_the_volume_named_and_labels_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """--tomogram-id segments that volume; --variant then names the segmentation only.
+
+    The series' own tomogram carries the label bin4, so `--variant bin4-n2n`
+    would select no tomogram: the restored one must be taken from the id. Its
+    segmentation keeps its own id and files beside the tomogram's.
+    """
+
+    registry_path, manifest_path, _ = _tomogram_and_restored(tmp_path)
+    segmented: list[tuple[str, str | None]] = []
+
+    class FakeSegmentationBackend:
+        name = "membrain-seg"
+
+        def segment(
+            self,
+            input_tomogram: Artifact,
+            manifest: TiltSeriesManifest,
+            context,
+            supporting_artifacts: Sequence[Artifact] = (),
+        ) -> Artifact:
+            label = variant_label(context)
+            segmented.append((input_tomogram.id, label))
+            output_path = context.output_dir / f"segmentation_{label}.zarr"
+            qc_path = context.output_dir / f"segmentation_{label}_qc.json"
+            output_path.mkdir(parents=True)
+            qc_path.write_text("{}")
+            return Artifact(
+                id=f"{manifest.tilt_series_id}:segmentation:full:membrain-seg"
+                f"{variant_suffix(context)}",
+                variant=label,
+                kind=ArtifactKind.SEGMENTATION,
+                path=output_path,
+                parent_ids=[input_tomogram.id],
+                parameters={
+                    "backend": "membrain-seg",
+                    "tilt_series_id": manifest.tilt_series_id,
+                    "tomogram_branch": "full",
+                    "input_tomogram_id": input_tomogram.id,
+                    "qc_path": str(qc_path),
+                },
+            )
+
+    monkeypatch.setattr(cli, "_segmentation_backend", lambda name: FakeSegmentationBackend())
+    executable, model = tmp_path / "membrain", tmp_path / "membrain.ckpt"
+    executable.touch()
+    model.touch()
+
+    def segment(*extra: str) -> None:
+        arguments = [
+            "segment-tomogram",
+            "--manifest",
+            str(manifest_path),
+            "--registry",
+            str(registry_path),
+            "--out",
+            str(tmp_path / "outputs"),
+            "--membrain-executable",
+            str(executable),
+            "--membrain-model",
+            str(model),
+            "--device",
+            "cpu",
+            *extra,
+        ]
+        result = CliRunner().invoke(cli.app, arguments)
+        assert result.exit_code == 0, result.output
+
+    segment("--variant", "bin4")
+    segment("--tomogram-id", "TS_TEST:tomogram:full:isonet2:n2n:bin4", "--variant", "bin4-n2n")
+    segment("--tomogram-id", "TS_TEST:tomogram:fine:bin4", "--variant", "bin4-again")
+
+    assert segmented == [
+        ("TS_TEST:tomogram:fine:bin4", "bin4"),
+        ("TS_TEST:tomogram:full:isonet2:n2n:bin4", "bin4-n2n"),
+        ("TS_TEST:tomogram:fine:bin4", "bin4-again"),
+    ]
+    updated = ArtifactRegistry.load(registry_path)
+    restored = updated.get("TS_TEST:segmentation:full:membrain-seg:bin4-n2n")
+    assert restored.parent_ids == ["TS_TEST:tomogram:full:isonet2:n2n:bin4"]
+    assert updated.get("TS_TEST:segmentation:full:membrain-seg:bin4").parent_ids == [
+        "TS_TEST:tomogram:fine:bin4"
+    ]
+    assert updated.get("TS_TEST:qc:segmentation:membrain-seg:bin4-n2n").kind is ArtifactKind.QC
+
+
+def test_segment_tomogram_refuses_a_volume_it_cannot_segment(tmp_path: Path) -> None:
+    """An unknown id lists the series' volumes; a stranger, a non-volume and an unlabelled
+    restored tomogram are refused. Asserted on the function, as the test above explains."""
+
+    _, manifest_path, registry = _tomogram_and_restored(tmp_path)
+    manifest = TiltSeriesManifest.model_validate_json(manifest_path.read_text())
+    registry.add(
+        Artifact(
+            id="TS_TEST:qc:something",
+            kind=ArtifactKind.QC,
+            path=tmp_path / "qc.json",
+            parameters={"tilt_series_id": "TS_TEST"},
+        )
+    )
+
+    def refusal(tomogram_id: str, variant: str | None = "bin4-x") -> str:
+        with pytest.raises(typer.BadParameter) as raised:
+            cli._volume_to_segment(registry, manifest, tomogram_id, variant=variant)
+        return str(raised.value)
+
+    assert refusal("TS_TEST:tomogram:nothing") == (
+        "no TS_TEST:tomogram:nothing in the registry; tomograms of TS_TEST: "
+        "TS_TEST:tomogram:fine:bin4, TS_TEST:tomogram:full:isonet2:n2n:bin4"
+    )
+    assert refusal("TS_OTHER:tomogram:fine:bin4") == (
+        "TS_OTHER:tomogram:fine:bin4 is not a tomogram of TS_TEST"
+    )
+    assert "is a qc, not a tomogram" in refusal("TS_TEST:qc:something")
+    assert "give its segmentation a --variant of its own" in refusal(
+        "TS_TEST:tomogram:full:isonet2:n2n:bin4", variant=None
+    )
+    tomogram = cli._volume_to_segment(
+        registry, manifest, "TS_TEST:tomogram:fine:bin4", variant=None
+    )
+    assert tomogram.id == "TS_TEST:tomogram:fine:bin4"
 
 
 def test_reject_foreign_tracking_options_names_the_owning_backend() -> None:

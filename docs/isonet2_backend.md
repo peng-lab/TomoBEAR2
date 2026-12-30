@@ -591,6 +591,57 @@ and 1500, our CTF-corrected tomograms with `--isCTFflipped True` (Anna's
 default), masks from the first run's restored volumes, and a second refine
 trained anew. The paper states neither of the last two.
 
+## Segmenting a restored tomogram (2026-12-30)
+
+Picking and averaging do not need the wedge filled. pytom's search and the
+averages both take the wedge into account, and they run on the tomogram, not
+on a restored volume. The restored tomograms are for looking at and for
+segmentation (the plan of 2026-12-09). Segmentation is where the wedge could
+matter. A membrane that lies nearly flat in the lamella has most of its
+signal inside the wedge, so MemBrain-seg may miss it in the tomogram. The
+question is whether MemBrain-seg finds more real membrane in a restored
+tomogram, or also takes streaks and noise for membrane.
+
+`segment-tomogram --tomogram-id` segments any registered volume of the series:
+the tomogram, or a restored tomogram. A restored tomogram lies in its
+tomogram's frame, so its segmentation lies over the tomogram as well. Its
+segmentation needs a `--variant` of its own, so that it does not take the
+place of the series' own segmentation; the command refuses one without it.
+
+```bash
+tomobear segment-tomogram --manifest outputs/chlamy/manifests/A.json \
+  --registry outputs/chlamy/artifacts.json --out outputs/chlamy \
+  --tomogram-id 'A:tomogram:full:isonet2:n2n-mito-bin4:bin4' --variant bin4-n2n-mito-bin4 \
+  --membrain-executable "$MEMBRAIN_EXE" --membrain-model "$MEMBRAIN_CKPT"
+```
+
+`scripts/compare_segmentations.py` draws two segmentations of one tomogram,
+one page per series. It refuses two segmentations of different tomograms or
+of different shapes. Each page has four rows: three depths through the
+lamella and one XZ side view, each a 10 nm slab. The columns are:
+
+- the left volume with its segmentation;
+- the right volume with its segmentation;
+- the right volume with both: yellow where both segment, magenta where only
+  the left does, cyan where only the right does;
+- the share of each depth that each segments.
+
+The printout gives, per series, the share of the volume each segments, and
+how much of each the other finds within 2 voxels on every axis. Without
+ground truth these numbers say how much the two differ and where, not which
+is right. Which voxels are membrane has to be judged by eye on the pages,
+the side view first, since flat membranes show there.
+
+`scripts/segment_restored.sbatch` does it all for the six chlamy-mito series.
+For each series, it segments the tomogram and the tomogram each model in
+MODELS restored. It then writes one PDF per model,
+`<project>/reports/segmentation-<variant>-vs-<model>.pdf`. Every segmentation
+uses the same checkpoint and `segment-tomogram`'s defaults, which are also the
+lanes' settings: patches rescaled to 10 Å, sliding window 160, test-time
+augmentation.
+
+Not run on real data yet.
+
 ## Not done
 
 - Extraction and averaging should refuse a `denoised_tomogram`, since a

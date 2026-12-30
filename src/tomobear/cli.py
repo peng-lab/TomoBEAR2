@@ -3108,12 +3108,30 @@ def segment_tomogram(
             "Use it to compare backends or binnings side by side."
         ),
     ] = None,
+    tomogram_id: Annotated[
+        str | None,
+        typer.Option(
+            help="The registered volume to segment, a tomogram or a restored "
+            "tomogram of this series, instead of the tomogram --variant selects. "
+            "--variant then only labels the segmentation, and a restored "
+            "tomogram needs one."
+        ),
+    ] = None,
 ) -> None:
-    """Segment a reconstructed tomogram and register a canonical Zarr mask."""
+    """Segment a reconstructed tomogram and register a canonical Zarr mask.
+
+    A restored tomogram (restore-tomogram) lies in the frame of the tomogram it
+    was made from, so its segmentation lies there too.
+    """
 
     tilt_series_manifest = TiltSeriesManifest.model_validate_json(manifest.read_text())
     artifact_registry = ArtifactRegistry.load(registry)
-    tomogram = _tomogram_artifact(artifact_registry, tilt_series_manifest, variant=variant)
+    if tomogram_id is None:
+        tomogram = _tomogram_artifact(artifact_registry, tilt_series_manifest, variant=variant)
+    else:
+        tomogram = _volume_to_segment(
+            artifact_registry, tilt_series_manifest, tomogram_id, variant=variant
+        )
     selected_backend = _segmentation_backend(backend)
     parameters: dict[str, object] = {
         "variant": variant,
@@ -3157,6 +3175,53 @@ def segment_tomogram(
     typer.echo(f"wrote segmentation QC: {qc_report.path}")
     typer.echo(f"QC status: {qc_report.parameters['status']}")
     typer.echo(f"updated {registry}")
+
+
+def _volume_to_segment(
+    registry: ArtifactRegistry,
+    manifest: TiltSeriesManifest,
+    tomogram_id: str,
+    *,
+    variant: str | None,
+) -> Artifact:
+    """The volume `--tomogram-id` names: a full tomogram or a restored one of this series.
+
+    A restored tomogram's segmentation must not take the label, and with it the
+    id and files, of the series' own segmentation, so it needs a label of its own.
+    """
+
+    series = manifest.tilt_series_id
+    kinds = (ArtifactKind.TOMOGRAM, ArtifactKind.DENOISED_TOMOGRAM)
+    try:
+        volume = registry.get(tomogram_id)
+    except KeyError:
+        known = sorted(
+            artifact.id
+            for kind in kinds
+            for artifact in registry.by_kind(kind)
+            if artifact.covers(series)
+        )
+        raise typer.BadParameter(
+            f"no {tomogram_id} in the registry; tomograms of {series}: "
+            + (", ".join(known) or "none"),
+            param_hint="tomogram-id",
+        ) from None
+    if volume.kind not in kinds:
+        raise typer.BadParameter(
+            f"{tomogram_id} is a {volume.kind.value}, not a tomogram or a restored tomogram",
+            param_hint="tomogram-id",
+        )
+    if not volume.covers(series):
+        raise typer.BadParameter(
+            f"{tomogram_id} is not a tomogram of {series}", param_hint="tomogram-id"
+        )
+    if volume.kind is ArtifactKind.DENOISED_TOMOGRAM and variant is None:
+        raise typer.BadParameter(
+            f"{tomogram_id} is a restored tomogram: give its segmentation a --variant of "
+            "its own, so that it does not take the place of the series' own segmentation",
+            param_hint="variant",
+        )
+    return volume
 
 
 def _read_qc_report(report: Artifact) -> dict[str, Any]:
