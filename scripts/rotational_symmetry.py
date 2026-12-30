@@ -33,6 +33,13 @@ export centres particles on (N - 1) / 2, and this script's box centre is N // 2,
 Dynamo's, so the fitted offset is how far the map's axis is from the one Dynamo's
 c4 would use.
 
+--centred-out PATH, with one --map (2026-12-30), writes that map moved so that the
+fitted axis passes through the box centre; the tilt is left as it is. An MRA given
+[mra] symmetry_axis_offset_px moves its particles that way before it makes its seeds,
+but reads a 'map' seed as it is, as dynamo_mra_setup.m does: a seed made from the
+particles' own start average has to be moved first. Measured again, the written map
+should put the axis at the centre.
+
 On the gag averages (2026-10-13) the peaks fell with the angle, 0.84 at 60, 0.72 at
 120. A sixfold axis displaced from the box centre, or tilted from z, does that:
 rotating about the wrong axis adds a translation or tilt growing as sin(a/2). The
@@ -69,6 +76,7 @@ from pathlib import Path
 
 import mrcfile
 import numpy as np
+from scipy import ndimage
 from scipy.optimize import minimize
 
 # EM data types (byte 3 of the header) this reads, as written by Dynamo's dwrite.
@@ -187,9 +195,16 @@ def main() -> None:
     parser.add_argument("--map", type=Path, action="append", required=True, help="repeat for several maps")
     parser.add_argument("--mask", type=Path, required=True, help="voxels above 0.5 are compared")
     parser.add_argument("--order", type=int, default=6, help="the n of Cn looked for (default 6)")
+    parser.add_argument(
+        "--centred-out", type=Path, default=None,
+        help="with one --map: write it moved so that the fitted axis passes through the box "
+        "centre, as an MRA's 'map' seed must be when [mra] symmetry_axis_offset_px moves "
+        "the particles; the tilt is left as it is")
     args = parser.parse_args()
     if args.order < 2:
         parser.error("--order must be 2 or more")
+    if args.centred_out is not None and len(args.map) != 1:
+        parser.error("--centred-out writes one map: give one --map")
     angles, peaks, between = angle_sets(args.order)
 
     mask = read_volume(args.mask)
@@ -211,6 +226,40 @@ def main() -> None:
         print(f"  fitted axis: through centre + ({ox:+.2f}, {oy:+.2f}) voxels, tilted "
               f"{np.degrees(np.arctan(np.hypot(tx, ty))):.2f} deg towards azimuth "
               f"{np.degrees(np.arctan2(ty, tx)):+.0f} deg ({evaluations} evaluations)")
+        if args.centred_out is not None:
+            write_centred(path, volume, (ox, oy), args.centred_out)
+            print(f"  wrote {args.centred_out}: moved by ({-ox:+.2f}, {-oy:+.2f}) voxels, so the "
+                  "axis passes through the centre; measure it again to check")
+
+
+def centred(volume: np.ndarray, offset: tuple[float, float]) -> np.ndarray:
+    """The map moved so that the axis through the centre + (ox, oy, 0) passes through the
+    centre: new(x) = old(x + o). What an MRA's particles average to once
+    [mra] symmetry_axis_offset_px has moved each of them by o in its reference's frame
+    (mra_setup.onto_axis), and so what its 'map' seed must be: the setup moves the
+    particles and leaves a map seed as it is, as dynamo_mra_setup.m does. A Fourier
+    shift, so a fraction of a voxel moves the map without smoothing it; what leaves one
+    face comes in at the other, which for a map fading to its background at the box's
+    faces is nothing."""
+
+    ox, oy = offset
+    moved = ndimage.fourier_shift(np.fft.fftn(volume), (0.0, -oy, -ox))
+    return np.real(np.fft.ifftn(moved))
+
+
+def write_centred(source: Path, volume: np.ndarray, offset: tuple[float, float],
+                  destination: Path) -> None:
+    """`centred` written as an MRC, with the voxel size of an MRC source (an EM file has
+    none to give)."""
+
+    voxel = None
+    if source.suffix.lower() != ".em":
+        with mrcfile.open(source, permissive=True, header_only=True) as handle:
+            voxel = float(handle.voxel_size.x)
+    with mrcfile.new(destination, overwrite=False) as handle:
+        handle.set_data(centred(volume, offset).astype(np.float32))
+        if voxel is not None:
+            handle.voxel_size = voxel
 
 
 if __name__ == "__main__":
