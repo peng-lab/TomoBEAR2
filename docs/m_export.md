@@ -12,18 +12,36 @@ bash <RELION export>/m/<job>/m_commands.sh check
 bash <RELION export>/m/<job>/m_commands.sh refine
 ```
 
-**State on 29 December 2026.** The files are checked against RELION and against
-warpylib, which reimplements Warp's tilt series model (below). With the real programs
-(Warp 2.0.0dev41 on max) `m_commands.sh check` has run once, on ribo-mdc at bin 8 (job
-4261159): both `create_settings` passed and `fs_ctf` found the 273 tilt images, then
-stopped on `--grid 2x2`, which it wants as `2x2x1`. That is corrected, and the other
-options are the ones the installed programs' `--help` lists; the defocus hand, MTools and
-MCore have still to run. With `--dry-run` the export has been tried on RyR1 at bin 8 on
-max too, and in Munich on three refinements of RELION's own HIV tutorial project
-(EMPIAR-10164). The tutorial's
-`Refine3D/bin1`, 3.99 A with its mask, before CtfRefine and Polish, is the first to go to
-M: its x tilt is 0 in every view and it has no particle trajectories, so nothing but the
-per-tilt scale factors is left behind, and `MCore --iter 0` should come out near 4 A.
+**State on 30 December 2026.** The files are checked against RELION and against
+warpylib, which reimplements Warp's tilt series model (below), and every command of
+`m_commands.sh check` has run with the real programs, in two jobs: Warp 2.0.0dev41 on
+max, on ribo-mdc at bin 8 (1265 particles, 5 series, RELION 36.1 A). `refine` has not
+run.
+
+- The defocus hand (job 4263388): `ts_defocus_hand --check` gave an average correlation
+  of -0.985, which is rlnTomoHand -1 as RELION had it.
+- `MCore --iter 0` (job 4263660) reconstructed from RELION's poses at 36.8 A; M gave
+  RELION's own half maps 36.5 A.
+- M's map lies on RELION's: correlation 0.994 in the mask at 36 A, and the best small fit
+  moves it 0.00 voxel and turns it 0.00 degrees (the same fit finds a 1 voxel z shift put
+  into RELION's map). Mirrored, it reaches 0.955 at the best of 400 refined orientations.
+- The two maps' FSC stays at 0.65 or more to about 22 A, where either's half maps no
+  longer agree (0.1 or less past 35 A). They share their noise there, which they can only
+  do if M took the same places in the images at the same angles.
+
+What this run cannot show is accuracy finer than its 19.6 A limit. RELION's own HIV
+tutorial project (EMPIAR-10164, in Munich, tried with `--dry-run` only) is for that: its
+`Refine3D/bin1`, 3.99 A with its mask, before CtfRefine and Polish, has an x tilt of 0 in
+every view and no particle trajectories, so nothing but the per-tilt scale factors is
+left behind, and `MCore --iter 0` should come out near 4 A. RyR1 at bin 8 has had a dry
+run too.
+
+**Installing Warp.** The conda package 2.0.0dev41 does not limit PyTorch's version, and
+conda gives it 2.14, which no longer has a function (`cholesky`) that Warp's
+`libLibTorchSharp.so` calls: `create_species` then stops with `Unable to load shared
+library 'LibTorchSharp'`. PyTorch 2.13 still has it: add `"pytorch=2.13.*=cuda129*"` to
+the installation. `ldd -r $CONDA_PREFIX/lib/libLibTorchSharp.so | grep undefined` prints
+nothing when the two fit.
 
 ## Where the numbers come from
 
@@ -90,7 +108,7 @@ the matrix it writes; read against RELION's `getCtf` that looks inconsistent, an
 check below, which asks RELION, supports the pairing here.
 
 What the check settles is that M and RELION use the **same** defocus for a particle. That
-rlnTomoHand -1 is **right** for a microscope is RELION's convention, not measured here.
+rlnTomoHand -1 is **right** for a microscope is RELION's convention, and the data have to say it.
 `m_commands.sh check` measures it: WarpTools fits each tilt image on a 2 x 2 grid
 (`fs_ctf`) and `ts_defocus_hand --check` compares the gradient with the geometry. It
 expects a negative correlation for hand -1 and stops before M when
