@@ -192,6 +192,14 @@ find = """# CTFFIND 5 by name: on max, `ctffind` on PATH is CTFFIND 4.1.14, whic
 """
 with = ""
 
+# The miss-alignment lane on 161 (28 December 2026) repeats the AreTomo3 lane's line.
+[[E05.replace]]
+file = "configs/lanes/ryr1-tutorial-161-missalign.toml"
+find = """# CTFFIND 5 by name: on max, `ctffind` on PATH is CTFFIND 4.1.14, which the
+# pipeline refuses.
+"""
+with = ""
+
 [[E05.replace]]
 file = "scripts/run_series.py"
 find = """: at MDC the latter can be
