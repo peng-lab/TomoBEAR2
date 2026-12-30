@@ -1302,10 +1302,32 @@ def test_a_gain_reference_naming_the_series_is_looked_for_once_per_series(
     assert code == 0 and "[motion] gain_reference" not in err
 
 
-def test_a_lane_naming_no_series_looks_for_the_gain_of_each_series_its_project_holds(
+def test_a_tilt_axis_table_that_gives_a_series_no_axis_is_refused_before_the_queue(
+        lane, monkeypatch, capsys):
+    gain = lane.parent / "gain.mrc"
+    gain.write_bytes(b"")
+    config = _ryr1_lane(lane, monkeypatch, gain, series=("1", "2"))
+    _tiff_frames(lane.parent / "frames", "2")
+    text, count = re.subn(r"^tilt_axis_angle = .*$", 'tilt_axis_angle = { 1 = 84.0 }',
+                          config.read_text(), count=1, flags=re.MULTILINE)
+    assert count == 1
+    config.write_text(text)
+    code, _, err = _run(capsys, config, "--dry-run")
+    assert code == 0
+    refusals = [line for line in err.splitlines() if "[align] tilt_axis_angle" in line]
+    assert refusals == [f"would refuse: {config}: [align] tilt_axis_angle: 2 holds none of "
+                        "its keys (1); a series has to hold exactly one"]
+    # From a stage past the coarse alignment the axis is not needed.
+    code, _, err = _run(capsys, config, "--dry-run", "--from-stage", "cpu")
+    assert code == 0 and "[align] tilt_axis_angle" not in err
+
+
+def test_a_lane_naming_no_series_checks_the_gain_and_axis_of_each_series_its_project_holds(
         lane, monkeypatch, capsys):
     gains = lane.parent / "gains"
     config = _ryr1_lane(lane, monkeypatch, gains / "{series}.gain")
+    config.write_text(re.sub(r"^tilt_axis_angle = .*$", 'tilt_axis_angle = { 2 = 84.0 }',
+                             config.read_text(), count=1, flags=re.MULTILINE))
     manifests = lane.parent / "ryr1-project" / "manifests"
     manifests.mkdir(parents=True)
     for series in ("1", "2"):
@@ -1313,9 +1335,13 @@ def test_a_lane_naming_no_series_looks_for_the_gain_of_each_series_its_project_h
     gains.mkdir()
     (gains / "2.gain").write_bytes(b"")
     code, _, err = _run(capsys, config, "--dry-run")
-    refusals = [line for line in err.splitlines() if "[motion] gain_reference" in line]
-    assert refusals == [f"would refuse: {config}: [motion] gain_reference: no file "
-                        f"{gains / '1.gain'}"]
+    refusals = [line for line in err.splitlines()
+                if "[motion] gain_reference" in line or "[align] tilt_axis_angle" in line]
+    assert refusals == [
+        f"would refuse: {config}: [motion] gain_reference: no file {gains / '1.gain'}",
+        f"would refuse: {config}: [align] tilt_axis_angle: 1 holds none of its keys (2); "
+        "a series has to hold exactly one",
+    ]
 
 
 def test_a_template_missing_from_the_projects_emdb_cache_is_refused_before_the_queue(

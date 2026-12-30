@@ -592,6 +592,12 @@ def problems(cfg: dict[str, Any], lane: Plan, stages: tuple[Stage, ...]) -> list
             path = os.path.expandvars(run_series.gain_path(gain, series))
             if "$" not in path and not (ROOT / path).is_file():
                 found.append(f"[motion] gain_reference: no file {ROOT / path}")
+    if "align-tilt-series" in steps:
+        # A table of axes (run_series.tilt_axis_for) has to give every series one.
+        axis = cfg.get("align", {}).get("tilt_axis_angle")
+        for series in lane.series or project_series(lane.project):
+            if (problem := run_series.tilt_axis_problem(axis, series)) is not None:
+                found.append(problem)
     found += emdb_cache_problems(cfg, lane, steps)
     program = {"aretomo": "AreTomo2", "miss-alignment": "miss-alignment"}.get(
         cfg.get("fine_align", {}).get("backend")

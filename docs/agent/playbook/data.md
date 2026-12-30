@@ -323,13 +323,20 @@ tilt axis.
    - `init` takes the EER frame count from the movies.
    - It keeps the mdoc's `RotationAngle` in the manifest's metadata only. The
      usual rule, axis = `RotationAngle` − 90°, is 90° off for these mdocs. On
-     EMPIAR-11830 the axis lay along `RotationAngle` itself (mod 180°) in four
-     sessions of four, with its direction opposite in two.
+     EMPIAR-11830, against the authors' AreTomo axes of 100 series in 27
+     sessions (30 December 2026), `RotationAngle` itself was the axis in 21
+     sessions, more than 3° off the line in 5 (up to 11.8°) and of the opposite
+     direction in 4. The axis was the microscope's: +83.1° to +85.9° on every
+     Brno and NNP series, −95.1° to −95.7° on the EvH ones (in our frame).
 2. mdocs written by a script that leaves fields out.
 
 **What to try:**
 - For Tomo5 data, set `[align] tilt_axis_angle` from the authors' processing or
   from a first coarse alignment, and say where it came from in the lane file.
+  For series of several microscopes, give one axis per microscope:
+  `tilt_axis_angle = { BrnoKrios = 83.8, EvHKrios = -95.4 }`, each key a part
+  of the series ids. An axis copied from deposited files is of their stack's
+  orientation (A-10).
 - For a missing field, add it to the mdocs, or start a stack lane if assembled
   stacks exist.
 

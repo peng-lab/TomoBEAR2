@@ -342,7 +342,9 @@ checks the files and the answers on the imports' lists before the queue.
 
 - Keys: `[align] binning`* → `--binning`; `min_std_ratio`* →
   `--min-std-ratio`; `tilt_axis_angle` → `--tilt-axis-angle`. That last key is
-  required with `frames_pattern`, since nothing else gives the axis.
+  required with `frames_pattern`, since nothing else gives the axis. It may be
+  a table from a part of the series id to the axis, one per microscope; a
+  series holding no key or several is refused by the run and the dry run.
 - Writes: `alignments/<TS>/` (transforms; `tiltxcorr` and `xftoxg` logs).
 - Views with too little variance (`min_std_ratio`) are excluded and listed.
 

@@ -167,6 +167,9 @@ tomogram = 8
 binning = 8               # coarse alignment; the same as [binning] tomogram is fine
 min_std_ratio = 0.2
 # tilt_axis_angle = 85.0  # if the mdoc's RotationAngle is wrong; required without mdocs
+# Series from microscopes with different axes can share a lane: a table from a part
+# of the series id to its axis, which every series must hold exactly one key of:
+# tilt_axis_angle = { BrnoKrios = 83.8, NNPKrios = 83.8, EvHKrios = -95.4 }
 
 [qc_coarse]
 preview_binning = 16

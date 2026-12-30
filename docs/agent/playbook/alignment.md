@@ -565,6 +565,9 @@ The spread is the range of the per-view axes.
 - The lane took its axis from someone else's AreTomo files. Theirs may be of a
   mirrored stack: the authors' `.xf` for Position_1 has −84.6°, on a stack
   mirrored in Y, where ours solves +83.2°.
+- The lane's axis is a nominal one. EMPIAR-11830's authors gave +85° for the
+  EvH microscope (−85° for Brno and NNP), and their AreTomo solved +95.4°
+  there: 10° away, outside AreTomo2's window.
 
 **What not to do:** copy an axis from deposited files without checking how
 their stack is oriented.

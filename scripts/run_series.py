@@ -103,6 +103,59 @@ def gain_path(value: str | None, series: str) -> str | None:
     return value.replace("{series}", series)
 
 
+def _axis_keys(value: dict[str, Any], series: str) -> list[str]:
+    return [key for key in value if key in series]
+
+
+def tilt_axis_for(value: Any, series: str) -> Any:
+    """`[align] tilt_axis_angle` for one series: a number, every series' axis; or a
+    table from a part of the series id to its axis, for series of several
+    microscopes in one lane, such as `{ BrnoKrios = 83.8, EvHKrios = -95.4 }`.
+
+    EMPIAR-11830's three microscopes need two axes. The authors' AreTomo `.xf`
+    put 93 series of Brno and NNP at +83.1 to +85.9 deg and the 7 of EvH at -95.1
+    to -95.7 (in our frame; their stacks are mirrored in y), while the mdocs'
+    RotationAngle is opposite in 4 of the 27 sessions (listing of 30 December
+    2026). AreTomo2 refines the axis within 6 deg of the coarse one.
+
+    None when a table has no key, or several, in the series id; the chain is
+    built anyway, since its names are asked for with a stand-in series, and
+    tilt_axis_problem refuses the series where one is run or submitted.
+    """
+
+    if not isinstance(value, dict):
+        return value
+    keys = _axis_keys(value, series)
+    return value[keys[0]] if len(keys) == 1 else None
+
+
+def tilt_axis_problem(value: Any, series: str) -> str | None:
+    """Why a table in `[align] tilt_axis_angle` gives `series` no axis, or None."""
+
+    if not isinstance(value, dict):
+        return None
+    keys = _axis_keys(value, series)
+    if len(keys) == 1:
+        return None
+    holds = " and ".join(keys) if keys else "none"
+    return (f"[align] tilt_axis_angle: {series} holds {holds} of its keys "
+            f"({', '.join(value)}); a series has to hold exactly one")
+
+
+def _check_tilt_axis_table(value: Any) -> None:
+    if not isinstance(value, dict):
+        return
+    numbers = all(
+        isinstance(angle, (int, float)) and not isinstance(angle, bool)
+        for angle in value.values()
+    )
+    if not value or "" in value or not numbers:
+        raise SystemExit(
+            "[align] tilt_axis_angle: a table needs at least one key, none empty, "
+            "and a number for each, e.g. { BrnoKrios = 83.8, EvHKrios = -95.4 }"
+        )
+
+
 def registered_size_bytes(project: Path) -> int:
     """What the project's artifacts occupy as its registry records them, for the
     per-step delta; 0 before the registry exists.
@@ -712,6 +765,7 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
         return _imported_steps(cfg, project, series, source, common, lane, tomograms)
     binning = _require(cfg, "binning", ("ctf_fit", "tomogram"), "every lane that reconstructs")
     align = _require(cfg, "align", ("binning", "min_std_ratio"), "every lane that reconstructs")
+    _check_tilt_axis_table(align.get("tilt_axis_angle"))
     qc = _require(cfg, "qc_coarse", ("preview_binning", "residual_warning_px"),
                   "every lane that reconstructs")
     fine = cfg.get("fine_align", {})
@@ -871,7 +925,7 @@ def build_steps(cfg: dict[str, Any], project: Path, series: str) -> list[tuple[s
             ["align-tilt-series", *common,
              *flag("binning", align["binning"]),
              *flag("min-std-ratio", align["min_std_ratio"]),
-             *flag("tilt-axis-angle", align.get("tilt_axis_angle")),
+             *flag("tilt-axis-angle", tilt_axis_for(align.get("tilt_axis_angle"), series)),
              *flag("exclude-tilt-angles",
                    ",".join(f"{a:g}" for a in excluded_angles) if excluded_angles else None)],
         ),
@@ -1494,6 +1548,15 @@ def main() -> int:
         for name, _ in slice_steps(steps, args.start, args.end):
             print(name)
         return 0
+
+    # Every series is checked before the first runs: a table axis that names none
+    # of them would otherwise stop the run at that series' coarse alignment.
+    axis = cfg.get("align", {}).get("tilt_axis_angle")
+    unmatched = [problem for series in args.series
+                 if (problem := tilt_axis_problem(axis, series)) is not None]
+    first = slice_steps(build_steps(cfg, args.project, args.series[0]), args.start, args.end)
+    if unmatched and "align-tilt-series" in {name for name, _ in first}:
+        raise SystemExit("\n".join(unmatched))
 
     for series in args.series:
         steps = slice_steps(build_steps(cfg, args.project, series), args.start, args.end)

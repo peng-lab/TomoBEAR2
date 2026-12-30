@@ -508,6 +508,65 @@ def test_a_gain_reference_may_name_the_series():
     assert run_series.gain_path(None, "TS_01") is None
 
 
+def test_a_tilt_axis_table_gives_each_series_the_axis_of_its_microscope():
+    """EMPIAR-11830's EvH series need an axis opposite to the Brno and NNP ones."""
+    config = _lane("gag-bin8")
+    table = {"BrnoKrios": 83.8, "EvHKrios": -95.4}
+    config["align"]["tilt_axis_angle"] = table
+    for series, axis in (("01122021_BrnoKrios_arctis_lam2_pos20", "83.8"),
+                         ("24082023_EvHKrios_Arctis_WebUI_Position_36", "-95.4")):
+        command = dict(run_series.build_steps(config, Path("p"), series))["align-tilt-series"]
+        assert command[command.index("--tilt-axis-angle") + 1] == axis
+    _assert_valid_commands(config, "axis table")
+    # A stand-in series still gets its chain, with no axis; it is refused where run.
+    command = dict(run_series.build_steps(config, Path("p"), "TS_X"))["align-tilt-series"]
+    assert "--tilt-axis-angle" not in command
+    assert run_series.tilt_axis_problem(table, "TS_X") == (
+        "[align] tilt_axis_angle: TS_X holds none of its keys (BrnoKrios, EvHKrios); "
+        "a series has to hold exactly one")
+    assert run_series.tilt_axis_problem(table, "BrnoKrios_EvHKrios_1").startswith(
+        "[align] tilt_axis_angle: BrnoKrios_EvHKrios_1 holds BrnoKrios and EvHKrios ")
+    assert run_series.tilt_axis_for(table, "BrnoKrios_EvHKrios_1") is None
+    assert run_series.tilt_axis_problem(table, "x_BrnoKrios_1") is None
+    assert run_series.tilt_axis_problem(84.0, "TS_X") is None
+    assert run_series.tilt_axis_for(84.0, "TS_X") == 84.0
+
+
+@pytest.mark.parametrize("table", [{}, {"": 84.0}, {"BrnoKrios": "84"},
+                                   {"BrnoKrios": True}])
+def test_a_tilt_axis_table_without_a_number_for_each_named_part_is_refused(table):
+    config = _lane("gag-bin8")
+    config["align"]["tilt_axis_angle"] = table
+    with pytest.raises(SystemExit, match="a table needs at least one key, none empty"):
+        run_series.build_steps(config, Path("p"), "x_BrnoKrios_1")
+
+
+def test_a_run_refuses_every_series_a_tilt_axis_table_gives_no_axis_before_the_first(
+        tmp_path):
+    text = (ROOT / "configs" / "lanes" / "gag-bin8.toml").read_text()
+    text = text.replace("[align]\n", '[align]\ntilt_axis_angle = { BrnoKrios = 83.8 }\n', 1)
+    lane = tmp_path / "lane.toml"
+    lane.write_text(text)
+
+    def run(*extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "run_series.py"), "--project", "p",
+             "--config", str(lane), "--series", "a_BrnoKrios_1", "--series", "TS_01",
+             "--series", "TS_03", *extra],
+            cwd=tmp_path, capture_output=True, text=True,
+        )
+
+    result = run()
+    assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        f"[align] tilt_axis_angle: {series} holds none of its keys (BrnoKrios); "
+        "a series has to hold exactly one" for series in ("TS_01", "TS_03")]
+    # From a step past the coarse alignment, the axis is not needed.
+    result = run("--from", "reconstruct-tomogram")
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_missing_section_is_named():
     config = _lane("ribo-bin8")
     del config["ctf"]

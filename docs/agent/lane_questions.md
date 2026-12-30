@@ -222,7 +222,7 @@ defaults, `example.toml`). "Unset" means the key is left out of the config.
 | `[binning] ctf_fit` | rule | small enough that the fit stack's Nyquist, 2 × stack pixel × `ctf_fit`, is finer than about 6 Å. The stack pixel is the movie pixel times `ftbin` |
 | `[align] binning` | rule | the same as `[binning] tomogram` |
 | `[align] min_std_ratio` | rule | the value of `example.toml` |
-| `[align] tilt_axis_angle` | data, person | unset when the mdocs give the axis; question 7, with `show_tilts.py`'s axis as the default, when `show_folder.py` says nothing does |
+| `[align] tilt_axis_angle` | data, person | unset when the mdocs give the axis; question 7, with `show_tilts.py`'s axis as the default, when `show_folder.py` says nothing does; a table `{ <part of the series id> = <axis> }` when the series come from microscopes with different axes (D-8) |
 | `[align] exclude_tilt_angles` | person | unset; only views the person has looked at and rejected, by nominal angle, each naming one view within 0.5 deg. Never set to make a QC pass |
 | `[qc_coarse] preview_binning, residual_warning_px` | rule | the values of `example.toml` |
 | `[fiducials] seed_backend, track_backend` | person | block A or block B of `example.toml`, by question 3 |
